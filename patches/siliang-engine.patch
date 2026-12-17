@@ -1,5 +1,5 @@
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 63e342776d549b6abaf9c4aef5543a729e6dfd97..4c802eeadd9490521f74b94aa9b5e3bd6d47150d 100644
+index 63e342776d549b6abaf9c4aef5543a729e6dfd97..467edbde545da58d59a048ccb88f3f0b18351e30 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
 @@ -30,6 +30,7 @@
@@ -85,7 +85,7 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..4c802eeadd9490521f74b94aa9b5e3bd
  static const std::vector<common_arg> & get_common_arg_defs() {
      static const std::vector<common_arg> options = [] {
          common_params params;
-@@ -877,6 +946,115 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
+@@ -877,6 +946,118 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
      // parse all CLI args now, so that -hf is available below for remote preset resolution
      parse_cli_args();
  
@@ -109,6 +109,9 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..4c802eeadd9490521f74b94aa9b5e3bd
 +        throw std::invalid_argument(
 +            "error: --expert-cache-hybrid and --expert-cache-hybrid-cost require --expert-cache-l1-k > 0 and "
 +            "--expert-cache-l2-mib > 0; CPU experts are served by L2\n");
++    }
++    if (expert_cache.l2_preload && !expert_cache.l2_mib) {
++        throw std::invalid_argument("L2 preload needs --expert-cache-l2-mib");
 +    }
 +    if (expert_cache.l2_lazy && (!expert_cache.l2_pinned_mib || !expert_cache.l2_mib)) {
 +        throw std::invalid_argument("lazy L2 needs an L2 cache with a pinned prefix");
@@ -201,7 +204,7 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..4c802eeadd9490521f74b94aa9b5e3bd
      postprocess_cpu_params(params.cpuparams,       nullptr);
      postprocess_cpu_params(params.cpuparams_batch, &params.cpuparams);
  
-@@ -1709,6 +1887,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -1709,6 +1890,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
              params.checkpoint_min_step = value;
          }
      ).set_env("LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT").set_examples({LLAMA_EXAMPLE_SERVER}));
@@ -217,7 +220,7 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..4c802eeadd9490521f74b94aa9b5e3bd
      add_opt(common_arg(
          {"-cram", "--cache-ram"}, "N",
          string_format("set the maximum cache size in MiB (default: %d, -1 - no limit, 0 - disable)"
-@@ -2702,6 +2889,295 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -2702,6 +2892,303 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
              else { throw std::invalid_argument("invalid value"); }
          }
      ).set_env("LLAMA_ARG_LOAD_MODE"));
@@ -345,6 +348,14 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..4c802eeadd9490521f74b94aa9b5e3bd
 +        "Requires hybrid, GPU CPU-row skipping, no K demotion and no decode-tail extension (experimental, default: disabled)",
 +        [](common_params & params) {
 +            params.expert_cache.hybrid_activation_only = true;
++            params.expert_cache.tier_configured = true;
++        }
++    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
++    add_opt(common_arg(
++        {"--expert-cache-l2-preload"},
++        "read every expert-major bank into L2 at startup (requires one L2 slot per expert)",
++        [](common_params & params) {
++            params.expert_cache.l2_preload = true;
 +            params.expert_cache.tier_configured = true;
 +        }
 +    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
@@ -513,7 +524,7 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..4c802eeadd9490521f74b94aa9b5e3bd
      add_opt(common_arg(
          {"-lzm", "--lazy-mode"}, "MODE",
          "on-demand reading of certain tensors, for example per-layer embeddings (default: auto)\n"
-@@ -2743,6 +3219,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -2743,6 +3230,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
          "print list of available devices and exit",
          [](common_params &) {
              common_print_available_devices();
@@ -524,7 +535,7 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..4c802eeadd9490521f74b94aa9b5e3bd
          }
      ));
 diff --git a/common/common.cpp b/common/common.cpp
-index 364688ef466dab454e278e4e7c8f85864e39f432..bb9fa052763cf64aa50fab733847668ad4ac77cc 100644
+index 364688ef466dab454e278e4e7c8f85864e39f432..d00b9bc9386e2268bb1dcb69d78c5a8c74aa15e9 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
 @@ -9,6 +9,7 @@
@@ -837,7 +848,7 @@ index 364688ef466dab454e278e4e7c8f85864e39f432..bb9fa052763cf64aa50fab733847668a
      cparams.n_ctx             = params.n_ctx;
      cparams.n_seq_max         = params.n_parallel;
      cparams.n_rs_seq          = params.speculative.need_n_rs_seq();
-@@ -1771,6 +1982,45 @@ struct llama_context_params common_context_params_to_llama(const common_params &
+@@ -1771,6 +1982,46 @@ struct llama_context_params common_context_params_to_llama(const common_params &
      cparams.swa_full          = params.swa_full;
      cparams.kv_unified        = params.kv_unified;
  
@@ -877,6 +888,7 @@ index 364688ef466dab454e278e4e7c8f85864e39f432..bb9fa052763cf64aa50fab733847668a
 +    cparams.expert_cache.hybrid_activation_only = params.expert_cache.hybrid_activation_only;
 +    cparams.expert_cache.hybrid_stream_miss = params.expert_cache.hybrid_stream_miss;
 +    cparams.expert_cache.l2_lazy = params.expert_cache.l2_lazy;
++    cparams.expert_cache.l2_preload = params.expert_cache.l2_preload;
 +    cparams.expert_cache.hybrid_pinned_cpu_pct = params.expert_cache.hybrid_pinned_cpu_pct;
 +    cparams.expert_cache.hybrid_activation_warmup = params.expert_cache.hybrid_activation_warmup;
 +
@@ -884,7 +896,7 @@ index 364688ef466dab454e278e4e7c8f85864e39f432..bb9fa052763cf64aa50fab733847668a
      cparams.type_v = params.cache_type_v;
  
 diff --git a/common/common.h b/common/common.h
-index 9194d3dcb650a37c10dade1f10b7f1430936db9c..abbed473c178a1e621d581a2f59d003b7e83c393 100644
+index 9194d3dcb650a37c10dade1f10b7f1430936db9c..9c6c965f9c51a36aae00f4b4b6ec76a76178e5c1 100644
 --- a/common/common.h
 +++ b/common/common.h
 @@ -16,6 +16,7 @@
@@ -895,7 +907,7 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..abbed473c178a1e621d581a2f59d003b
  #include <filesystem>
  #include <fstream>
  
-@@ -446,6 +447,76 @@ struct lr_opt {
+@@ -446,6 +447,77 @@ struct lr_opt {
  
  struct ggml_opt_optimizer_params common_opt_lr_pars(void * userdata);
  
@@ -962,6 +974,7 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..abbed473c178a1e621d581a2f59d003b
 +    bool hybrid_activation_only = false;
 +    bool hybrid_stream_miss = false;
 +    bool l2_lazy = false;
++    bool l2_preload = false;
 +    uint32_t hybrid_pinned_cpu_pct = 0;
 +    uint32_t hybrid_activation_warmup = 0;
 +
@@ -972,7 +985,7 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..abbed473c178a1e621d581a2f59d003b
  struct common_params {
      int32_t n_predict             =    -1; // max. number of new tokens to predict, -1 == no limit
      int32_t n_ctx                 =     0; // context size, 0 == context the model was trained with
-@@ -486,6 +557,8 @@ struct common_params {
+@@ -486,6 +558,8 @@ struct common_params {
  
      enum llama_lazy_mode lazy_mode = LLAMA_LAZY_MODE_AUTO; // on-demand reading of tensors marked by the arch
  
@@ -981,7 +994,7 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..abbed473c178a1e621d581a2f59d003b
      common_cpu_params cpuparams;
      common_cpu_params cpuparams_batch;
  
-@@ -630,6 +703,7 @@ struct common_params {
+@@ -630,6 +704,7 @@ struct common_params {
      int32_t n_ctx_checkpoints   = 32;    // max number of context checkpoints per slot
      int32_t kv_unified_per_slot = 0;     // max context per parallel slot; 0 = unset
      int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
@@ -989,7 +1002,7 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..abbed473c178a1e621d581a2f59d003b
      int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
  
      std::string public_path   = "";                                                                         // NOLINT
-@@ -945,6 +1019,8 @@ struct common_init_result {
+@@ -945,6 +1020,8 @@ struct common_init_result {
  
      llama_model * model();
      llama_context * context();
@@ -998,7 +1011,7 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..abbed473c178a1e621d581a2f59d003b
  
      common_sampler * sampler(llama_seq_id seq_id);
      void reset_samplers();
-@@ -964,7 +1040,7 @@ struct llama_model_params   common_model_params_to_llama  (      common_params &
+@@ -964,7 +1041,7 @@ struct llama_model_params   common_model_params_to_llama  (      common_params &
  struct llama_context_params common_context_params_to_llama(const common_params & params);
  
  // clear LoRA adapters from context, then apply new list of adapters
@@ -1007,7 +1020,7 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..abbed473c178a1e621d581a2f59d003b
  
  // model endpoint from env
  std::string common_get_model_endpoint();
-@@ -1017,6 +1093,8 @@ struct common_memory {
+@@ -1017,6 +1094,8 @@ struct common_memory {
  
      // aborts execution on failure
      void seq_rm (llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
@@ -6499,10 +6512,10 @@ index cf7b367e520ee3af1f3b056c262de93b66318e50..cf4ec2eff46b0f647e066a5760f5e329
              if sub_type is not None:
                  ltype = sub_type
 diff --git a/include/llama.h b/include/llama.h
-index 1805ed0559f92a818dfe951b012608ee2be3115c..5b63092b3bb999f68e1b63fd5488fa2207af04ab 100644
+index 1805ed0559f92a818dfe951b012608ee2be3115c..995bafbe902e0ef4f1b48d9957a76fdd3a5b18dc 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -62,6 +62,169 @@ extern "C" {
+@@ -62,6 +62,171 @@ extern "C" {
      struct llama_model;
      struct llama_context;
      struct llama_sampler;
@@ -6585,6 +6598,8 @@ index 1805ed0559f92a818dfe951b012608ee2be3115c..5b63092b3bb999f68e1b63fd5488fa22
 +        bool hybrid_stream_miss;
 +        // Windows host cache: reserve the whole L2 and commit the unpinned tail as used.
 +        bool l2_lazy;
++        // Read every expert-major bank into L2 before serving requests.
++        bool l2_preload;
 +        // Percentage of pinned misses assigned to CPU during a pinned-only warmup route.
 +        uint32_t hybrid_pinned_cpu_pct;
 +        uint32_t hybrid_activation_warmup;
@@ -6672,7 +6687,7 @@ index 1805ed0559f92a818dfe951b012608ee2be3115c..5b63092b3bb999f68e1b63fd5488fa22
  
      typedef struct llama_memory_i * llama_memory_t;
  
-@@ -422,6 +585,10 @@ extern "C" {
+@@ -422,6 +587,10 @@ extern "C" {
          // a source/target/parent context
          // can be utilized in various ways, for example by sharing results or llama_memory between 2 contexts
          struct llama_context * ctx_other;
@@ -6683,7 +6698,7 @@ index 1805ed0559f92a818dfe951b012608ee2be3115c..5b63092b3bb999f68e1b63fd5488fa22
      };
  
      struct llama_model_tensor_override {
-@@ -590,6 +757,89 @@ extern "C" {
+@@ -590,6 +759,89 @@ extern "C" {
      LLAMA_API           llama_memory_t   llama_get_memory  (const struct llama_context * ctx);
      LLAMA_API  enum llama_pooling_type   llama_pooling_type(const struct llama_context * ctx); // TODO: rename to llama_get_pooling_type
  
@@ -6859,7 +6874,7 @@ index 201d48cce18dd56786162fde75987fd0989b69fd..e8eac6aafe48153048fdaf25c3bc92e0
  };
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40f2698a05 100644
+index 8675f6087336069c43dffff0435002bb4358c6f5..43a85a7d393235fce43df3e23063937c2154c68b 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,22 +1,30 @@
@@ -6893,7 +6908,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
  #include <stdexcept>
  #include <string>
  #include <unordered_map>
-@@ -97,6 +105,119 @@ llama_context::llama_context(
+@@ -97,6 +105,122 @@ llama_context::llama_context(
  
      const auto & hparams = model.hparams;
  
@@ -6918,6 +6933,9 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
 +    if (expert_cache.decode_l2_retain &&
 +        (!expert_cache.enabled || expert_cache.l1_k == 0 || expert_cache.l2_bytes == 0 || expert_cache.demote_k_hot)) {
 +        throw std::runtime_error("Siliang decode L2 retention requires enabled L1 K and L2, and no K demotion");
++    }
++    if (expert_cache.l2_preload && (!expert_cache.enabled || !expert_cache.l2_bytes)) {
++        throw std::runtime_error("L2 preload needs an enabled L2 cache");
 +    }
 +    if (expert_cache.l2_lazy && (!expert_cache.l2_pinned_bytes || !expert_cache.l2_bytes)) {
 +        throw std::runtime_error("lazy L2 needs an L2 cache with a pinned prefix");
@@ -7013,7 +7031,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
      cparams.n_seq_max = std::max(1u, params.n_seq_max);
      if (cparams.n_seq_max > LLAMA_MAX_SEQ) {
          throw std::runtime_error("n_seq_max must be <= " + std::to_string(LLAMA_MAX_SEQ));
-@@ -141,6 +262,14 @@ llama_context::llama_context(
+@@ -141,6 +265,14 @@ llama_context::llama_context(
      cparams.cb_eval           = params.cb_eval;
      cparams.cb_eval_user_data = params.cb_eval_user_data;
  
@@ -7028,7 +7046,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
      cparams.ctx_other = nullptr;
  
      // TODO: more generic
-@@ -357,6 +486,58 @@ llama_context::llama_context(
+@@ -357,6 +489,109 @@ llama_context::llama_context(
          }
          backends.emplace_back(backend_cpu);
  
@@ -7082,12 +7100,63 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
 +            if (!configure || !configure(backend_cpu, &config, &source_desc)) {
 +                throw std::runtime_error("failed to configure the context-owned Siliang L2 expert cache");
 +            }
++            if (cparams.expert_cache.l2_preload) {
++                if (source.kind != llama_siliang_expert_source_kind::expert_major) {
++                    throw std::runtime_error("L2 preload requires an expert-major source");
++                }
++                auto query = reinterpret_cast<decltype(&ggml_backend_cpu_siliangem_query)>(
++                        ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_siliangem_query"));
++                auto prepare = reinterpret_cast<decltype(&ggml_backend_cpu_siliangem_prepare_experts)>(
++                        ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_siliangem_prepare_experts"));
++                ggml_siliangem_cache_info info = {};
++                info.struct_size = sizeof(info);
++                if (!query || !prepare || !query(backend_cpu, &info) || !info.ready) {
++                    throw std::runtime_error("L2 preload could not query the expert provider");
++                }
++                std::vector<uint32_t> ordered;
++                for (uint32_t layer = 0; layer < source.n_layers; ++layer) {
++                    if (source.stride[layer] > 0) {
++                        ordered.push_back(layer);
++                    }
++                }
++                std::sort(ordered.begin(), ordered.end(), [&](uint32_t a, uint32_t b) {
++                    return source.base[a] < source.base[b];
++                });
++                const uint64_t required = uint64_t(ordered.size()) * source.n_experts;
++                if (!required || required > info.capacity_slots) {
++                    throw std::runtime_error(format("L2 preload needs %" PRIu64 " slots, configured %u",
++                            required, info.capacity_slots));
++                }
++                const int64_t start = ggml_time_us();
++                LLAMA_LOG_INFO("%s: L2 preload begin experts=%" PRIu64 " slots=%u\n", __func__, required, info.capacity_slots);
++                // Submit successive expert IDs in physical layer order. The existing
++                // provider owns slot assignment, the reads and their completion.
++                for (uint32_t layer : ordered) {
++                    for (uint32_t first = 0; first < source.n_experts;) {
++                        int32_t ids[32];
++                        const uint32_t count = std::min<uint32_t>(32, source.n_experts - first);
++                        for (uint32_t j = 0; j < count; ++j) {
++                            ids[j] = int32_t(first + j);
++                        }
++                        if (!prepare(backend_cpu, layer, ids, count)) {
++                            throw std::runtime_error(format("L2 preload error at layer %u expert %u", layer, first));
++                        }
++                        first += count;
++                    }
++                }
++                if (!query(backend_cpu, &info) || info.occupied_slots != required || info.pending_reads != 0) {
++                    throw std::runtime_error(format("L2 preload incomplete: occupied=%u expected=%" PRIu64 " pending=%u",
++                            info.occupied_slots, required, info.pending_reads));
++                }
++                LLAMA_LOG_INFO("%s: L2 preload complete occupied=%u pending=%u bytes=%" PRIu64 " ms=%.1f\n",
++                        __func__, info.occupied_slots, info.pending_reads, info.bytes_read, (ggml_time_us() - start)/1000.0);
++            }
 +        }
 +
          // create a list of the set_n_threads functions in the backends
          for (auto & backend : backends) {
              ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
-@@ -422,6 +603,10 @@ llama_context::llama_context(
+@@ -422,6 +657,10 @@ llama_context::llama_context(
              backend_buf_exp_size.push_back(0);
          }
  
@@ -7098,7 +7167,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
          LLAMA_LOG_DEBUG("%s: backend_ptrs.size() = %zu\n", __func__, backend_ptrs.size());
  
          // TODO: move these checks to ggml_backend_sched
-@@ -728,6 +913,11 @@ void llama_context::sched_reserve() {
+@@ -728,6 +967,11 @@ void llama_context::sched_reserve() {
          }
      }
  
@@ -7110,7 +7179,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
      for (size_t i = 0; i < backend_ptrs.size(); ++i) {
          ggml_backend_t             backend = backend_ptrs[i];
          ggml_backend_buffer_type_t buft    = backend_buft[i];
-@@ -762,6 +952,12 @@ void llama_context::sched_reserve() {
+@@ -762,6 +1006,12 @@ void llama_context::sched_reserve() {
  
      LLAMA_LOG_INFO("%s: reserve took %.2f ms, sched copies = %d\n",
              __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
@@ -7123,7 +7192,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
  }
  
  void llama_context::synchronize() {
-@@ -912,6 +1108,672 @@ float * llama_context::get_logits() {
+@@ -912,6 +1162,672 @@ float * llama_context::get_logits() {
      return logits.data;
  }
  
@@ -7796,7 +7865,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
  int64_t llama_context::output_resolve_row(int32_t i) const {
      int64_t j = -1;
  
-@@ -1388,6 +2250,68 @@ bool llama_context::set_adapter_cvec(
+@@ -1388,6 +2304,68 @@ bool llama_context::set_adapter_cvec(
      return res;
  }
  
@@ -7865,7 +7934,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
  llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
      if (mctx && !mctx->apply()) {
          LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
-@@ -1395,11 +2319,26 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1395,11 +2373,26 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          return nullptr;
      }
  
@@ -7892,7 +7961,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
      const auto gparams = graph_params(res, ubatch, mctx, gtype);
  
      if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams)) {
-@@ -1446,12 +2385,12 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1446,12 +2439,12 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          //const auto t_start_us = ggml_time_us();
  
          // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated
@@ -7907,7 +7976,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
      if (status != GGML_STATUS_SUCCESS) {
          LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
          ret = status;
-@@ -1463,6 +2402,167 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1463,6 +2456,167 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
      return res;
  }
  
@@ -8075,7 +8144,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
  int llama_context::encode(const llama_batch_ext & batch_inp) {
      if (batch_inp.tokens.empty()) {
          LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
-@@ -1803,7 +2903,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -1803,7 +2957,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      llama_memory_context_ptr mctx;
  
      while (true) {
@@ -8093,7 +8162,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
          if (!mctx) {
              return -2;
          }
-@@ -1859,9 +2969,54 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -1859,9 +3023,54 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      int64_t n_outputs_prev = 0;
      int64_t n_tokens_prev  = 0;
  
@@ -8148,7 +8217,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
          // count the outputs in this ubatch
          {
              int32_t n_outputs_new = 0;
-@@ -2032,10 +3187,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2032,10 +3241,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
              copy_tensor_async_rows(res->t_candidates,     sampling.candidates, stride, n_outputs_prev, sched.get(), &sampling.candidates_count);
          }
  
@@ -8185,7 +8254,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
      // set to total number of outputs in the batch, for use in llama_get_logits_ith
      n_outputs = n_outputs_all;
  
-@@ -2582,9 +3763,28 @@ ggml_status llama_context::graph_compute(
+@@ -2582,9 +3817,28 @@ ggml_status llama_context::graph_compute(
          set_n_threads_fn.second(set_n_threads_fn.first, n_threads);
      }
  
@@ -8214,7 +8283,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
      }
  
      // fprintf(stderr, "splits: %d\n", ggml_backend_sched_get_n_splits(sched));
-@@ -3138,6 +4338,13 @@ size_t llama_context::state_set_data(const uint8_t * src, size_t size) {
+@@ -3138,6 +4392,13 @@ size_t llama_context::state_set_data(const uint8_t * src, size_t size) {
  
  static constexpr uint32_t io_magic = 0xaf143cd8;
  
@@ -8228,7 +8297,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
  size_t llama_context::state_seq_get_size(llama_seq_id seq_id, llama_state_seq_flags flags) {
      llama_io_write_dummy io(flags & LLAMA_STATE_SEQ_FLAGS_ON_DEVICE);
      try {
-@@ -3693,6 +4900,119 @@ void llama_context::opt_epoch(
+@@ -3693,6 +4954,119 @@ void llama_context::opt_epoch(
  // interface implementation
  //
  
@@ -8348,7 +8417,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
  llama_context_params llama_context_default_params() {
      llama_context_params result = {
          /*.n_ctx                       =*/ 512,
-@@ -3732,6 +5052,42 @@ llama_context_params llama_context_default_params() {
+@@ -3732,6 +5106,43 @@ llama_context_params llama_context_default_params() {
          /*.sampler                     =*/ nullptr,
          /*.n_sampler                   =*/ 0,
          /*.ctx_other                   =*/ nullptr,
@@ -8385,13 +8454,14 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40
 +            /*.hybrid_activation_only =*/ false,
 +            /*.hybrid_stream_miss =*/ false,
 +            /*.l2_lazy =*/ false,
++            /*.l2_preload =*/ false,
 +            /*.hybrid_pinned_cpu_pct  =*/ 0,
 +            /*.hybrid_activation_warmup =*/ 0,
 +        },
      };
  
      return result;
-@@ -4076,6 +5432,15 @@ int32_t llama_set_adapters_lora(
+@@ -4076,6 +5487,15 @@ int32_t llama_set_adapters_lora(
          GGML_ASSERT(n_adapters == 0 && "invalid llama_set_adapters_lora call");
      }
  

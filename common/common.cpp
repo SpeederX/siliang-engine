@@ -2018,6 +2018,7 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.expert_cache.hybrid_activation_only = params.expert_cache.hybrid_activation_only;
     cparams.expert_cache.hybrid_stream_miss = params.expert_cache.hybrid_stream_miss;
     cparams.expert_cache.l2_lazy = params.expert_cache.l2_lazy;
+    cparams.expert_cache.l2_preload = params.expert_cache.l2_preload;
     cparams.expert_cache.hybrid_pinned_cpu_pct = params.expert_cache.hybrid_pinned_cpu_pct;
     cparams.expert_cache.hybrid_activation_warmup = params.expert_cache.hybrid_activation_warmup;
 

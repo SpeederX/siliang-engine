@@ -14,11 +14,11 @@
   "source": {
     "canonicalPatch": {
       "path": "patches/siliang-engine.patch",
-      "sha256": "E396701080BCB820C49AD78CEF6BC44F496B4587D2F6B547BEEE3C17CE7333EA",
-      "gitBlob": "4003f1abec86325945e84a626014c7c51e54c564"
+      "sha256": "8AC241B900F64251C99C8AD8CF122830F71887FE7AFBC6DFDDEC2588E57D9151",
+      "gitBlob": "08affb200d3dca0cee8f016af9f9cd0b1c324169"
     },
     "engineDelta": {
-      "insertions": 16137,
+      "insertions": 16207,
       "deletions": 272,
       "files": [
         {
@@ -26,21 +26,24 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "63e342776d549b6abaf9c4aef5543a729e6dfd97",
-          "finalBlob": "4c802eeadd9490521f74b94aa9b5e3bd6d47150d"
+          "finalBlob": "467edbde545da58d59a048ccb88f3f0b18351e30",
+          "previousBlob": "4c802eeadd9490521f74b94aa9b5e3bd6d47150d"
         },
         {
           "path": "common/common.cpp",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "364688ef466dab454e278e4e7c8f85864e39f432",
-          "finalBlob": "bb9fa052763cf64aa50fab733847668ad4ac77cc"
+          "finalBlob": "d00b9bc9386e2268bb1dcb69d78c5a8c74aa15e9",
+          "previousBlob": "bb9fa052763cf64aa50fab733847668ad4ac77cc"
         },
         {
           "path": "common/common.h",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "9194d3dcb650a37c10dade1f10b7f1430936db9c",
-          "finalBlob": "abbed473c178a1e621d581a2f59d003b7e83c393"
+          "finalBlob": "9c6c965f9c51a36aae00f4b4b6ec76a76178e5c1",
+          "previousBlob": "abbed473c178a1e621d581a2f59d003b7e83c393"
         },
         {
           "path": "common/speculative.cpp",
@@ -96,8 +99,7 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "20bf965017e31338f579c1d8d1a64b0ab56c78ee",
-          "finalBlob": "dc10bb66e04e46676e8a2b111f5dc465e8127e41",
-          "previousBlob": "fa6eb225f756b7514ede287636fc04230ef858a5"
+          "finalBlob": "dc10bb66e04e46676e8a2b111f5dc465e8127e41"
         },
         {
           "path": "ggml/src/ggml-cpu/ggml-cpu-impl.h",
@@ -181,7 +183,8 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "1805ed0559f92a818dfe951b012608ee2be3115c",
-          "finalBlob": "5b63092b3bb999f68e1b63fd5488fa2207af04ab"
+          "finalBlob": "995bafbe902e0ef4f1b48d9957a76fdd3a5b18dc",
+          "previousBlob": "5b63092b3bb999f68e1b63fd5488fa2207af04ab"
         },
         {
           "path": "src/CMakeLists.txt",
@@ -216,7 +219,8 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "8675f6087336069c43dffff0435002bb4358c6f5",
-          "finalBlob": "fcc2e427a57b31597d1c0dd3de3d4c40f2698a05"
+          "finalBlob": "43a85a7d393235fce43df3e23063937c2154c68b",
+          "previousBlob": "fcc2e427a57b31597d1c0dd3de3d4c40f2698a05"
         },
         {
           "path": "src/llama-context.h",

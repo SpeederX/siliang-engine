@@ -24,13 +24,14 @@ class HybridServerOptions(unittest.TestCase):
     def test_server_options(self) -> None:
         code, output = self.invoke("--help")
         self.assertEqual(code, 0)
-        for option in ("l2-lazy", "decode-l2-retain", "hybrid-gpu-skip-cpu",
+        for option in ("l2-lazy", "l2-preload", "decode-l2-retain", "hybrid-gpu-skip-cpu",
                        "hybrid-activation-only", "hybrid-activation-warmup",
                        "hybrid-pinned-cpu-pct", "hybrid-stream-miss"):
             self.assertIn("--expert-cache-" + option, output)
 
     def test_incompatible_options(self) -> None:
         cases = [
+            (["--expert-cache-l2-mib", "0", "--expert-cache-l2-preload"], "L2 preload needs"),
             (["--expert-cache-l2-lazy"], "lazy L2 needs"),
             (["--expert-cache-hybrid-stream-miss"], "streaming a miss requires"),
             (["--expert-cache-hybrid-activation-warmup", "1"], "activation-only requires"),

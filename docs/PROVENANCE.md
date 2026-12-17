@@ -26,11 +26,11 @@ canonical engine-only delta from the pinned upstream base.
 
 | Identity | Value |
 | --- | --- |
-| SHA-256 | `E396701080BCB820C49AD78CEF6BC44F496B4587D2F6B547BEEE3C17CE7333EA` |
-| Git blob | `4003f1abec86325945e84a626014c7c51e54c564` |
+| SHA-256 | `8AC241B900F64251C99C8AD8CF122830F71887FE7AFBC6DFDDEC2588E57D9151` |
+| Git blob | `08affb200d3dca0cee8f016af9f9cd0b1c324169` |
 
 The patch uses full Git object IDs and LF line endings. It contains exactly
-**16,137 insertions and 272 deletions** across 60 paths.
+**16,207 insertions and 272 deletions** across 60 paths.
 
 ## Engine delta
 
@@ -49,9 +49,9 @@ patch.
 
 | Path | Base Git blob | Siliang Git blob |
 | --- | --- | --- |
-| `common/arg.cpp` | `63e342776d549b6abaf9c4aef5543a729e6dfd97` | `4c802eeadd9490521f74b94aa9b5e3bd6d47150d` |
-| `common/common.cpp` | `364688ef466dab454e278e4e7c8f85864e39f432` | `bb9fa052763cf64aa50fab733847668ad4ac77cc` |
-| `common/common.h` | `9194d3dcb650a37c10dade1f10b7f1430936db9c` | `abbed473c178a1e621d581a2f59d003b7e83c393` |
+| `common/arg.cpp` | `63e342776d549b6abaf9c4aef5543a729e6dfd97` | `467edbde545da58d59a048ccb88f3f0b18351e30` |
+| `common/common.cpp` | `364688ef466dab454e278e4e7c8f85864e39f432` | `d00b9bc9386e2268bb1dcb69d78c5a8c74aa15e9` |
+| `common/common.h` | `9194d3dcb650a37c10dade1f10b7f1430936db9c` | `9c6c965f9c51a36aae00f4b4b6ec76a76178e5c1` |
 | `common/speculative.cpp` | `6fdfa4dc33f0514462f8e8d40cdf093a0029a73e` | `2eb9ce9c722052ef40fdc986e4687ac1354473aa` |
 | `ggml/include/ggml-alloc.h` | `a7926a21a9a20f37a4b75cf19fbca5d8d88b7779` | `aa704df1748a76cc20242817bf2abe28c50eeb70` |
 | `ggml/include/ggml-backend.h` | `cc3f8cd36e3549c4f3ed3d6ad5f6b577af4b837b` | `7a74515c6df84c85157967e882840c50ff19a4cc` |
@@ -71,12 +71,12 @@ patch.
 | `ggml/src/ggml.c` | `cdc10a75970fe753ea50552158129d411b39d478` | `263b05ee728a7da74ace23c455dac8ec75c5893b` |
 | `gguf-py/gguf/gguf_reader.py` | `bf3e083800b01c822989c096f0d875dc750ab022` | `d392ca6780259293f18861154b7496b279038b28` |
 | `gguf-py/gguf/gguf_writer.py` | `cf7b367e520ee3af1f3b056c262de93b66318e50` | `cf4ec2eff46b0f647e066a5760f5e32918011e63` |
-| `include/llama.h` | `1805ed0559f92a818dfe951b012608ee2be3115c` | `5b63092b3bb999f68e1b63fd5488fa2207af04ab` |
+| `include/llama.h` | `1805ed0559f92a818dfe951b012608ee2be3115c` | `995bafbe902e0ef4f1b48d9957a76fdd3a5b18dc` |
 | `src/CMakeLists.txt` | `afdaddc79de81bc03dadee2707e67d2af4b814c0` | `4ff52fe171c6f3f525997cb3156d095792821b14` |
 | `src/identity-order.h` | absent | `efdaf4285c6cf02acab2bd550dec5c6571ebe628` |
 | `src/llama-batch.cpp` | `89a1f3f37c7b3cce944e4114aa3bbae89f42f109` | `0dd4fec52bcc881db5c6e878ced208b1054fe814` |
 | `src/llama-batch.h` | `201d48cce18dd56786162fde75987fd0989b69fd` | `e8eac6aafe48153048fdaf25c3bc92e05b42347d` |
-| `src/llama-context.cpp` | `8675f6087336069c43dffff0435002bb4358c6f5` | `fcc2e427a57b31597d1c0dd3de3d4c40f2698a05` |
+| `src/llama-context.cpp` | `8675f6087336069c43dffff0435002bb4358c6f5` | `43a85a7d393235fce43df3e23063937c2154c68b` |
 | `src/llama-context.h` | `b403b099b76fefea6f3d8a4959bb12287b633876` | `b73d7a7865154cd622f8ad956292f5feb1ede981` |
 | `src/llama-cparams.h` | `b592de18c79470243ece446cb7db1ca00b0b803b` | `a77463e239e630fa3622de07b158d7c4f60d6a26` |
 | `src/llama-graph.cpp` | `0b3bab612375b27b357971287857826dcc8b66e8` | `321fc81e783d904dc271351763dde63ec87928ce` |

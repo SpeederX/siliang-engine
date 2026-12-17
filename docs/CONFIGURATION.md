@@ -173,6 +173,7 @@ expert cache configuration changed together.
 
 | Option | Effect |
 | --- | --- |
+| `--expert-cache-l2-preload` | Read all expert-major banks into L2 before serving requests. Requires a slot for each expert. |
 | `--expert-cache-l2-lazy` | On Windows reserve the L2 address range and commit only the pinned prefix initially. Grow the tail on first use, rounded up to 64 MiB boundaries. |
 | `--expert-cache-decode-l2-retain` | Keep a host copy after a decode promotion. Ordinary L2 eviction still applies. Requires K and L2 with hot demotion off. |
 | `--expert-cache-hybrid-gpu-skip-cpu` | Skip single-token CUDA expert rows assigned to the CPU. Requires hybrid decode and a matching CUDA backend with IQ2_XS and IQ4_NL support. |
@@ -180,6 +181,22 @@ expert cache configuration changed together.
 | `--expert-cache-hybrid-activation-warmup N` | Use the first N decode steps to fill K before freezing it. Default 0 freezes K at the first step. |
 | `--expert-cache-hybrid-pinned-cpu-pct PERCENT` | Assign 1–100 percent of pinned candidates to the CPU in warmup routes that have no unpinned, cold or mandatory GPU candidates. Round to the nearest whole expert. Omit to use the cost table throughout warmup. |
 | `--expert-cache-hybrid-stream-miss` | After freeze, send at most one K miss per layer through the GPU exchange bank. Requires activation-only, decode L2 retention and pinned L2. This explicitly enables weight transfers after freeze. |
+
+Pinning registers memory for CUDA transfers. By default the first request
+for an absent expert still causes an L2 read. To fill the L2 before serving
+requests, add `--expert-cache-l2-preload`. Set `--expert-cache-l2-mib` to fit
+all experts, and set `--expert-cache-l2-pinned-mib` to the same value to
+register the whole cache. A 48-layer model with 512 experts per layer and
+1,875,456 bytes per slot requires 24,576 slots (43,956 MiB). A 44,032 MiB
+arena provides 24,618 slots. The startup log reports completed reads and
+occupied slots. Preloading too few slots reports the required capacity.
+
+Preloading is a startup operation. To keep copies when promoting experts
+to GPU K during decode, use `--expert-cache-decode-l2-retain` with
+`--demote-k-hot off`. Verify `residency_uncached` in the routing counters.
+The slab read total includes initialization. Compare it with the startup
+byte count before attributing reads to generation. Non-expert tensors such
+as per-layer embeddings follow the model's separate `--lazy-mode` policy.
 
 With the optional fixed policy, warmup considers experts in a stable order
 derived from expert identity. The resulting set depends on the warmup text.

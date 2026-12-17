@@ -967,6 +967,9 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
             "error: --expert-cache-hybrid and --expert-cache-hybrid-cost require --expert-cache-l1-k > 0 and "
             "--expert-cache-l2-mib > 0; CPU experts are served by L2\n");
     }
+    if (expert_cache.l2_preload && !expert_cache.l2_mib) {
+        throw std::invalid_argument("L2 preload needs --expert-cache-l2-mib");
+    }
     if (expert_cache.l2_lazy && (!expert_cache.l2_pinned_mib || !expert_cache.l2_mib)) {
         throw std::invalid_argument("lazy L2 needs an L2 cache with a pinned prefix");
     }
@@ -3013,6 +3016,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "Requires hybrid, GPU CPU-row skipping, no K demotion and no decode-tail extension (experimental, default: disabled)",
         [](common_params & params) {
             params.expert_cache.hybrid_activation_only = true;
+            params.expert_cache.tier_configured = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--expert-cache-l2-preload"},
+        "read every expert-major bank into L2 at startup (requires one L2 slot per expert)",
+        [](common_params & params) {
+            params.expert_cache.l2_preload = true;
             params.expert_cache.tier_configured = true;
         }
     ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));

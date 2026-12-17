@@ -510,6 +510,7 @@ struct common_params_expert_cache {
     bool hybrid_activation_only = false;
     bool hybrid_stream_miss = false;
     bool l2_lazy = false;
+    bool l2_preload = false;
     uint32_t hybrid_pinned_cpu_pct = 0;
     uint32_t hybrid_activation_warmup = 0;
 

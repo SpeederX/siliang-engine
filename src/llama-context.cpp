@@ -127,6 +127,9 @@ llama_context::llama_context(
         (!expert_cache.enabled || expert_cache.l1_k == 0 || expert_cache.l2_bytes == 0 || expert_cache.demote_k_hot)) {
         throw std::runtime_error("Siliang decode L2 retention requires enabled L1 K and L2, and no K demotion");
     }
+    if (expert_cache.l2_preload && (!expert_cache.enabled || !expert_cache.l2_bytes)) {
+        throw std::runtime_error("L2 preload needs an enabled L2 cache");
+    }
     if (expert_cache.l2_lazy && (!expert_cache.l2_pinned_bytes || !expert_cache.l2_bytes)) {
         throw std::runtime_error("lazy L2 needs an L2 cache with a pinned prefix");
     }
@@ -535,6 +538,57 @@ llama_context::llama_context(
                     ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_siliangem_configure"));
             if (!configure || !configure(backend_cpu, &config, &source_desc)) {
                 throw std::runtime_error("failed to configure the context-owned Siliang L2 expert cache");
+            }
+            if (cparams.expert_cache.l2_preload) {
+                if (source.kind != llama_siliang_expert_source_kind::expert_major) {
+                    throw std::runtime_error("L2 preload requires an expert-major source");
+                }
+                auto query = reinterpret_cast<decltype(&ggml_backend_cpu_siliangem_query)>(
+                        ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_siliangem_query"));
+                auto prepare = reinterpret_cast<decltype(&ggml_backend_cpu_siliangem_prepare_experts)>(
+                        ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_siliangem_prepare_experts"));
+                ggml_siliangem_cache_info info = {};
+                info.struct_size = sizeof(info);
+                if (!query || !prepare || !query(backend_cpu, &info) || !info.ready) {
+                    throw std::runtime_error("L2 preload could not query the expert provider");
+                }
+                std::vector<uint32_t> ordered;
+                for (uint32_t layer = 0; layer < source.n_layers; ++layer) {
+                    if (source.stride[layer] > 0) {
+                        ordered.push_back(layer);
+                    }
+                }
+                std::sort(ordered.begin(), ordered.end(), [&](uint32_t a, uint32_t b) {
+                    return source.base[a] < source.base[b];
+                });
+                const uint64_t required = uint64_t(ordered.size()) * source.n_experts;
+                if (!required || required > info.capacity_slots) {
+                    throw std::runtime_error(format("L2 preload needs %" PRIu64 " slots, configured %u",
+                            required, info.capacity_slots));
+                }
+                const int64_t start = ggml_time_us();
+                LLAMA_LOG_INFO("%s: L2 preload begin experts=%" PRIu64 " slots=%u\n", __func__, required, info.capacity_slots);
+                // Submit successive expert IDs in physical layer order. The existing
+                // provider owns slot assignment, the reads and their completion.
+                for (uint32_t layer : ordered) {
+                    for (uint32_t first = 0; first < source.n_experts;) {
+                        int32_t ids[32];
+                        const uint32_t count = std::min<uint32_t>(32, source.n_experts - first);
+                        for (uint32_t j = 0; j < count; ++j) {
+                            ids[j] = int32_t(first + j);
+                        }
+                        if (!prepare(backend_cpu, layer, ids, count)) {
+                            throw std::runtime_error(format("L2 preload error at layer %u expert %u", layer, first));
+                        }
+                        first += count;
+                    }
+                }
+                if (!query(backend_cpu, &info) || info.occupied_slots != required || info.pending_reads != 0) {
+                    throw std::runtime_error(format("L2 preload incomplete: occupied=%u expected=%" PRIu64 " pending=%u",
+                            info.occupied_slots, required, info.pending_reads));
+                }
+                LLAMA_LOG_INFO("%s: L2 preload complete occupied=%u pending=%u bytes=%" PRIu64 " ms=%.1f\n",
+                        __func__, info.occupied_slots, info.pending_reads, info.bytes_read, (ggml_time_us() - start)/1000.0);
             }
         }
 
@@ -5085,6 +5139,7 @@ llama_context_params llama_context_default_params() {
             /*.hybrid_activation_only =*/ false,
             /*.hybrid_stream_miss =*/ false,
             /*.l2_lazy =*/ false,
+            /*.l2_preload =*/ false,
             /*.hybrid_pinned_cpu_pct  =*/ 0,
             /*.hybrid_activation_warmup =*/ 0,
         },

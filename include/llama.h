@@ -141,6 +141,8 @@ extern "C" {
         bool hybrid_stream_miss;
         // Windows host cache: reserve the whole L2 and commit the unpinned tail as used.
         bool l2_lazy;
+        // Read every expert-major bank into L2 before serving requests.
+        bool l2_preload;
         // Percentage of pinned misses assigned to CPU during a pinned-only warmup route.
         uint32_t hybrid_pinned_cpu_pct;
         uint32_t hybrid_activation_warmup;
