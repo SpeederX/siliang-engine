@@ -415,7 +415,9 @@ checkpoint policy, and `-tb 12` unchanged.
 In v0.1.9, the scheduler keeps host expert-major projections with a stride
 larger than one projection on the CPU. These views interleave several tensors
 per expert and cannot use the ordinary packed CUDA copy. With operation
-offload enabled, look for `keeping strided host experts on CPU`. This placement
+offload enabled, look for `keeping strided host experts on CPU`. Managed
+expert proxies reserve addresses without storing the tensor data. The log
+reports `keeping managed host experts on CPU` for these as well. This placement
 does not disable explicit L1 transfers or offload for packed weights.
 
 These profiles target a coding agent on the reference workstation: Ryzen 5

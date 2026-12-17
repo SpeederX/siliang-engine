@@ -29,9 +29,9 @@ $expected = [ordered]@{
     upstreamTag = 'b11188'
     upstreamRootTree = 'cd9cd8e6821229813a9b5a35673e4d1e2f876d56'
     patchPath = 'patches/siliang-engine.patch'
-    patchSha256 = 'D611EAB96FD39D74BDC8F71ED6D52FC61C26BC02B2D2AB3309D3B7634108C7BD'
-    patchGitBlob = 'cc1fa0c612e5a599ec802577bb4259ba9ab802fe'
-    patchInsertions = 16134
+    patchSha256 = 'E396701080BCB820C49AD78CEF6BC44F496B4587D2F6B547BEEE3C17CE7333EA'
+    patchGitBlob = '4003f1abec86325945e84a626014c7c51e54c564'
+    patchInsertions = 16137
     patchDeletions = 272
 }
 
@@ -67,7 +67,7 @@ $expectedFiles = @(
     New-ExpectedEngineFile 'ggml/include/ggml-cuda.h' '1cd81eeaebcdf4abcd46c87ba1a9a46e275aa12b' '665561b7788bfa9f49c3bec47b13f90904e6e91c'
     New-ExpectedEngineFile 'ggml/include/ggml.h' '224bdef927ac90bfa07ee39db3247b7bac4f14ec' 'ecf36c344ef1fc7fa5202ad13c53bbeb2897f2d4'
     New-ExpectedEngineFile 'ggml/src/ggml-alloc.c' 'a71838eafc69d1cab66dfb87885690a6e1e464d0' '7d73bf15df2849ed07b3b370729ffc33874d606e'
-    New-ExpectedEngineFile 'ggml/src/ggml-backend.cpp' '20bf965017e31338f579c1d8d1a64b0ab56c78ee' 'fa6eb225f756b7514ede287636fc04230ef858a5' '221e903a33d8b40d1ea5399a0f2c2d52846abf4b'
+    New-ExpectedEngineFile 'ggml/src/ggml-backend.cpp' '20bf965017e31338f579c1d8d1a64b0ab56c78ee' 'dc10bb66e04e46676e8a2b111f5dc465e8127e41' 'fa6eb225f756b7514ede287636fc04230ef858a5'
     New-ExpectedEngineFile 'ggml/src/ggml-cpu/ggml-cpu-impl.h' '5dd9ec8e628acad32537e87eccfdeb01c1c1dc46' '747ca497185a82b1d9960f033e077fb0081f2e94'
     New-ExpectedEngineFile 'ggml/src/ggml-cpu/ggml-cpu.c' '8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7' '2a50043c38484b5b6be0839e2c3df7c506fe6dc5'
     New-ExpectedEngineFile 'ggml/src/ggml-cpu/ggml-cpu.cpp' '1df0f2bb926894eba96beef691ff2bf520ab70b3' 'f7a012436adec139d941dc66b8a3da0e8510ec9c'
@@ -114,7 +114,7 @@ $expectedFiles = @(
     New-ExpectedEngineFile 'tests/test-arg-parser.cpp' 'e0907631abd8a89e5b6dbadf10d28b65ed483b9a' 'ea164bfe12351845c9bad0e1e3953daafc834017'
     New-ExpectedEngineFile 'tests/test-llama-archs.cpp' '5a8a196c1f35f36d46f5793181ef748be2472f5e' 'd4708cbbe6e2e5e2b9dd6e569acc8d2ffcad50dc'
     New-ExpectedEngineFile 'tests/test-recurrent-state-rollback.cpp' 'fdac344d8990ecb995e025d47fb38e8243c09179' 'fbf778532465af0996a100fa01278955f2753b25'
-    New-ExpectedEngineFile 'tests/test-siliang-ffn.cpp' $null '0bab8294c5278ae06440ee8e26f129877f63b3d6' '6dbafe2c7d259b54d49da4840e2e6b8ee4c2c3c6'
+    New-ExpectedEngineFile 'tests/test-siliang-ffn.cpp' $null '0bab8294c5278ae06440ee8e26f129877f63b3d6'
     New-ExpectedEngineFile 'tests/test-siliang-prefill.cpp' $null 'a316e246fd9ca75c4026cdea7af77f98b3c0250f'
     New-ExpectedEngineFile 'tools/server/server-context.cpp' 'e95fb63ab3cca4352f627738edb077ce8413b31f' '633f378f70bfdc1614d04b88442f2363b3afae80'
 )

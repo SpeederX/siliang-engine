@@ -833,7 +833,7 @@ struct ggml_backend_sched {
     size_t context_buffer_size;
 
     bool op_offload;
-    bool logged_strided_experts;
+    bool logged_host_experts;
 
     int debug;
 
@@ -977,14 +977,17 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
                     // projections too. The last interval extends past this tensor.
                     // Leave that operation with the CPU provider. Packed banks and
                     // explicit GPU arena tensors use their usual placement.
-                    if (i == 0 && tensor->op == GGML_OP_MUL_MAT_ID && src->ne[2] > 1 &&
-                            src->nb[2] != src->nb[1] * (size_t) src->ne[1]) {
-                        if (!sched->logged_strided_experts) {
-                            GGML_LOG_INFO("%s: keeping strided host experts on CPU (stride=%zu projection=%zu)\n",
-                                    __func__, src->nb[2], src->nb[1] * (size_t) src->ne[1]);
-                            sched->logged_strided_experts = true;
+                    // A managed proxy can also have packed strides but reserves
+                    // address space only. The CPU provider resolves actual rows.
+                    const bool managed = ggml_backend_buffer_is_siliang_managed(src->buffer);
+                    if (managed || (i == 0 && tensor->op == GGML_OP_MUL_MAT_ID && src->ne[2] > 1 &&
+                            src->nb[2] != src->nb[1] * (size_t) src->ne[1])) {
+                        if (!sched->logged_host_experts) {
+                            GGML_LOG_INFO("%s: keeping %s host experts on CPU (stride=%zu projection=%zu)\n",
+                                    __func__, managed ? "managed" : "strided", src->nb[2], src->nb[1] * (size_t) src->ne[1]);
+                            sched->logged_host_experts = true;
                         }
-                        SET_CAUSE(tensor, "1.strided");
+                        SET_CAUSE(tensor, "1.provider");
                         return src_backend_id;
                     }
                     for (int b = 0; b < src_backend_id; b++) {
@@ -1935,7 +1938,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
 
     sched->galloc = ggml_gallocr_new_n(sched->bufts, n_backends);
     sched->op_offload = op_offload;
-    sched->logged_strided_experts = false;
+    sched->logged_host_experts = false;
 
     ggml_backend_sched_reset(sched);
 

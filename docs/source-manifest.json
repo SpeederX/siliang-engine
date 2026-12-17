@@ -14,11 +14,11 @@
   "source": {
     "canonicalPatch": {
       "path": "patches/siliang-engine.patch",
-      "sha256": "D611EAB96FD39D74BDC8F71ED6D52FC61C26BC02B2D2AB3309D3B7634108C7BD",
-      "gitBlob": "cc1fa0c612e5a599ec802577bb4259ba9ab802fe"
+      "sha256": "E396701080BCB820C49AD78CEF6BC44F496B4587D2F6B547BEEE3C17CE7333EA",
+      "gitBlob": "4003f1abec86325945e84a626014c7c51e54c564"
     },
     "engineDelta": {
-      "insertions": 16134,
+      "insertions": 16137,
       "deletions": 272,
       "files": [
         {
@@ -96,8 +96,8 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "20bf965017e31338f579c1d8d1a64b0ab56c78ee",
-          "finalBlob": "fa6eb225f756b7514ede287636fc04230ef858a5",
-          "previousBlob": "221e903a33d8b40d1ea5399a0f2c2d52846abf4b"
+          "finalBlob": "dc10bb66e04e46676e8a2b111f5dc465e8127e41",
+          "previousBlob": "fa6eb225f756b7514ede287636fc04230ef858a5"
         },
         {
           "path": "ggml/src/ggml-cpu/ggml-cpu-impl.h",
@@ -426,8 +426,7 @@
           "status": "added",
           "mode": "100644",
           "baseBlob": null,
-          "finalBlob": "0bab8294c5278ae06440ee8e26f129877f63b3d6",
-          "previousBlob": "6dbafe2c7d259b54d49da4840e2e6b8ee4c2c3c6"
+          "finalBlob": "0bab8294c5278ae06440ee8e26f129877f63b3d6"
         },
         {
           "path": "tests/test-siliang-prefill.cpp",

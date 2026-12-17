@@ -26,11 +26,11 @@ canonical engine-only delta from the pinned upstream base.
 
 | Identity | Value |
 | --- | --- |
-| SHA-256 | `D611EAB96FD39D74BDC8F71ED6D52FC61C26BC02B2D2AB3309D3B7634108C7BD` |
-| Git blob | `cc1fa0c612e5a599ec802577bb4259ba9ab802fe` |
+| SHA-256 | `E396701080BCB820C49AD78CEF6BC44F496B4587D2F6B547BEEE3C17CE7333EA` |
+| Git blob | `4003f1abec86325945e84a626014c7c51e54c564` |
 
 The patch uses full Git object IDs and LF line endings. It contains exactly
-**16,134 insertions and 272 deletions** across 60 paths.
+**16,137 insertions and 272 deletions** across 60 paths.
 
 ## Engine delta
 
@@ -59,7 +59,7 @@ patch.
 | `ggml/include/ggml-cuda.h` | `1cd81eeaebcdf4abcd46c87ba1a9a46e275aa12b` | `665561b7788bfa9f49c3bec47b13f90904e6e91c` |
 | `ggml/include/ggml.h` | `224bdef927ac90bfa07ee39db3247b7bac4f14ec` | `ecf36c344ef1fc7fa5202ad13c53bbeb2897f2d4` |
 | `ggml/src/ggml-alloc.c` | `a71838eafc69d1cab66dfb87885690a6e1e464d0` | `7d73bf15df2849ed07b3b370729ffc33874d606e` |
-| `ggml/src/ggml-backend.cpp` | `20bf965017e31338f579c1d8d1a64b0ab56c78ee` | `fa6eb225f756b7514ede287636fc04230ef858a5` |
+| `ggml/src/ggml-backend.cpp` | `20bf965017e31338f579c1d8d1a64b0ab56c78ee` | `dc10bb66e04e46676e8a2b111f5dc465e8127e41` |
 | `ggml/src/ggml-cpu/ggml-cpu-impl.h` | `5dd9ec8e628acad32537e87eccfdeb01c1c1dc46` | `747ca497185a82b1d9960f033e077fb0081f2e94` |
 | `ggml/src/ggml-cpu/ggml-cpu.c` | `8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7` | `2a50043c38484b5b6be0839e2c3df7c506fe6dc5` |
 | `ggml/src/ggml-cpu/ggml-cpu.cpp` | `1df0f2bb926894eba96beef691ff2bf520ab70b3` | `f7a012436adec139d941dc66b8a3da0e8510ec9c` |

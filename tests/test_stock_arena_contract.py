@@ -33,7 +33,9 @@ class StockArenaSourceContractTests(unittest.TestCase):
         self.assertIn("ggml_backend_buffer_is_host(src->buffer)", decision)
         self.assertIn("i == 0 && tensor->op == GGML_OP_MUL_MAT_ID", decision)
         self.assertIn("src->nb[2] != src->nb[1] * (size_t) src->ne[1]", decision)
-        self.assertIn("keeping strided host experts on CPU", decision)
+        self.assertIn("ggml_backend_buffer_is_siliang_managed(src->buffer)", decision)
+        self.assertIn("if (managed ||", decision)
+        self.assertIn("keeping %s host experts on CPU", decision)
         self.assertIn("return src_backend_id;", decision)
 
     def test_selected_cpu_variant_exposes_backend_scoped_cache_api(self) -> None:
