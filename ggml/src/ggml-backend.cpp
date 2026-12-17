@@ -833,6 +833,7 @@ struct ggml_backend_sched {
     size_t context_buffer_size;
 
     bool op_offload;
+    bool logged_strided_experts;
 
     int debug;
 
@@ -971,6 +972,21 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
                 int src_backend_id = ggml_backend_sched_backend_from_buffer(sched, src, tensor);
                 // check if a backend with higher prio wants to offload the op
                 if (sched->op_offload && src_backend_id == sched->n_backends - 1 && ggml_backend_buffer_is_host(src->buffer)) {
+                    // The automatic expert copy below transfers whole nb[2] intervals.
+                    // For a host expert-major projection, nb[2] spans the other
+                    // projections too. The last interval extends past this tensor.
+                    // Leave that operation with the CPU provider. Packed banks and
+                    // explicit GPU arena tensors use their usual placement.
+                    if (i == 0 && tensor->op == GGML_OP_MUL_MAT_ID && src->ne[2] > 1 &&
+                            src->nb[2] != src->nb[1] * (size_t) src->ne[1]) {
+                        if (!sched->logged_strided_experts) {
+                            GGML_LOG_INFO("%s: keeping strided host experts on CPU (stride=%zu projection=%zu)\n",
+                                    __func__, src->nb[2], src->nb[1] * (size_t) src->ne[1]);
+                            sched->logged_strided_experts = true;
+                        }
+                        SET_CAUSE(tensor, "1.strided");
+                        return src_backend_id;
+                    }
                     for (int b = 0; b < src_backend_id; b++) {
                         if (ggml_backend_supports_op(sched->backends[b], tensor) && ggml_backend_offload_op(sched->backends[b], tensor)) {
                             SET_CAUSE(tensor, "1.off");
@@ -1919,6 +1935,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
 
     sched->galloc = ggml_gallocr_new_n(sched->bufts, n_backends);
     sched->op_offload = op_offload;
+    sched->logged_strided_experts = false;
 
     ggml_backend_sched_reset(sched);
 

@@ -36,7 +36,12 @@ def run(profile, post):
     def tokenize(text):
         return post("/tokenize", content=text, add_special=False, parse_special=True)["tokens"]
 
-    prompt = tokenize(PROMPTS[profile])
+    if profile == "other":
+        chat = post("/apply-template", messages=[{"role": "user", "content": PROMPTS[profile]}],
+                    chat_template_kwargs={"enable_thinking": False})
+        prompt = post("/tokenize", content=chat["prompt"], add_special=True, parse_special=True)["tokens"]
+    else:
+        prompt = tokenize(PROMPTS[profile])
     warm = tokenize(COUNT) if profile == "ds4" else prompt
     setup = {"qwen": 257, "ds4": 24, "other": 65}[profile]
     rows = []

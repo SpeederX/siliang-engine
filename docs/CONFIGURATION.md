@@ -412,6 +412,12 @@ checkpoint policy, and `-tb 12` unchanged.
 
 ## Qwen3.8 Flash Next agent profiles (v0.1.8)
 
+In v0.1.9, the scheduler keeps host expert-major projections with a stride
+larger than one projection on the CPU. These views interleave several tensors
+per expert and cannot use the ordinary packed CUDA copy. With operation
+offload enabled, look for `keeping strided host experts on CPU`. This placement
+does not disable explicit L1 transfers or offload for packed weights.
+
 These profiles target a coding agent on the reference workstation: Ryzen 5
 2600, 24 GB RAM, 8 GB RTX 2070, model on an NVMe SSD. They use the
 single-schema expert-major file (UD-Q2_K_XL with layer 2 gate/up requantized to

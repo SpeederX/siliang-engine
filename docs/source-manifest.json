@@ -14,11 +14,11 @@
   "source": {
     "canonicalPatch": {
       "path": "patches/siliang-engine.patch",
-      "sha256": "DA333C5B2750FAEA73CEBC032009D795EACF437A32A032C6FE29383324D5CCFE",
-      "gitBlob": "e7114fc6e1095f24847bec590b1f52c782f96eaa"
+      "sha256": "D611EAB96FD39D74BDC8F71ED6D52FC61C26BC02B2D2AB3309D3B7634108C7BD",
+      "gitBlob": "cc1fa0c612e5a599ec802577bb4259ba9ab802fe"
     },
     "engineDelta": {
-      "insertions": 16113,
+      "insertions": 16134,
       "deletions": 272,
       "files": [
         {
@@ -26,24 +26,21 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "63e342776d549b6abaf9c4aef5543a729e6dfd97",
-          "finalBlob": "4c802eeadd9490521f74b94aa9b5e3bd6d47150d",
-          "previousBlob": "99fba78ea8e1c06c42bd2aa8d4c2f48becfc0e4a"
+          "finalBlob": "4c802eeadd9490521f74b94aa9b5e3bd6d47150d"
         },
         {
           "path": "common/common.cpp",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "364688ef466dab454e278e4e7c8f85864e39f432",
-          "finalBlob": "bb9fa052763cf64aa50fab733847668ad4ac77cc",
-          "previousBlob": "e71da00dae2766a165ecdf9fbcccaef01448ef74"
+          "finalBlob": "bb9fa052763cf64aa50fab733847668ad4ac77cc"
         },
         {
           "path": "common/common.h",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "9194d3dcb650a37c10dade1f10b7f1430936db9c",
-          "finalBlob": "abbed473c178a1e621d581a2f59d003b7e83c393",
-          "previousBlob": "7bc8a90dc6a2abb359a3cfe84cad262396b6795f"
+          "finalBlob": "abbed473c178a1e621d581a2f59d003b7e83c393"
         },
         {
           "path": "common/speculative.cpp",
@@ -71,24 +68,21 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "dc6453c6eaa16667f720f987659ad42d03a403a2",
-          "finalBlob": "0a0101b047d6a053b0dbc639feba7d8b076f89da",
-          "previousBlob": "d138f1f5ad8bb6cd216f1155989648712a14d38e"
+          "finalBlob": "0a0101b047d6a053b0dbc639feba7d8b076f89da"
         },
         {
           "path": "ggml/include/ggml-cuda.h",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "1cd81eeaebcdf4abcd46c87ba1a9a46e275aa12b",
-          "finalBlob": "665561b7788bfa9f49c3bec47b13f90904e6e91c",
-          "previousBlob": "ce2e5aee685b23a6ecc8c912969b43c352e6389d"
+          "finalBlob": "665561b7788bfa9f49c3bec47b13f90904e6e91c"
         },
         {
           "path": "ggml/include/ggml.h",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "224bdef927ac90bfa07ee39db3247b7bac4f14ec",
-          "finalBlob": "ecf36c344ef1fc7fa5202ad13c53bbeb2897f2d4",
-          "previousBlob": "224bdef927ac90bfa07ee39db3247b7bac4f14ec"
+          "finalBlob": "ecf36c344ef1fc7fa5202ad13c53bbeb2897f2d4"
         },
         {
           "path": "ggml/src/ggml-alloc.c",
@@ -102,7 +96,8 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "20bf965017e31338f579c1d8d1a64b0ab56c78ee",
-          "finalBlob": "221e903a33d8b40d1ea5399a0f2c2d52846abf4b"
+          "finalBlob": "fa6eb225f756b7514ede287636fc04230ef858a5",
+          "previousBlob": "221e903a33d8b40d1ea5399a0f2c2d52846abf4b"
         },
         {
           "path": "ggml/src/ggml-cpu/ggml-cpu-impl.h",
@@ -116,16 +111,14 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7",
-          "finalBlob": "2a50043c38484b5b6be0839e2c3df7c506fe6dc5",
-          "previousBlob": "e69f8787edf331dd8ed243df304711105e98c200"
+          "finalBlob": "2a50043c38484b5b6be0839e2c3df7c506fe6dc5"
         },
         {
           "path": "ggml/src/ggml-cpu/ggml-cpu.cpp",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "1df0f2bb926894eba96beef691ff2bf520ab70b3",
-          "finalBlob": "f7a012436adec139d941dc66b8a3da0e8510ec9c",
-          "previousBlob": "7d9ef8cc749e2618c598032f3844eb24fad7c4fb"
+          "finalBlob": "f7a012436adec139d941dc66b8a3da0e8510ec9c"
         },
         {
           "path": "ggml/src/ggml-cpu/siliang-moe-ffn.inc",
@@ -139,24 +132,21 @@
           "status": "added",
           "mode": "100644",
           "baseBlob": null,
-          "finalBlob": "2208e7ac8b61d822ccb8b87de1de7755c4f77393",
-          "previousBlob": "749c822367ec5a820c9f0c1dfd88c47400d9a0aa"
+          "finalBlob": "2208e7ac8b61d822ccb8b87de1de7755c4f77393"
         },
         {
           "path": "ggml/src/ggml-cuda/ggml-cuda.cu",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "e76ff3128fddd7bf248e16b8469d27c2f441b8e1",
-          "finalBlob": "a93561131bb15bdfed5d354020018d09304669e9",
-          "previousBlob": "a27e493276bc405253355a748f41fdec9890c914"
+          "finalBlob": "a93561131bb15bdfed5d354020018d09304669e9"
         },
         {
           "path": "ggml/src/ggml-cuda/mmvq.cu",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "a85155360a7ba48014bf8a450fc3a35bafd2aa1d",
-          "finalBlob": "2e2c1027e913718570c892bcb0a472476dce7521",
-          "previousBlob": "a85155360a7ba48014bf8a450fc3a35bafd2aa1d"
+          "finalBlob": "2e2c1027e913718570c892bcb0a472476dce7521"
         },
         {
           "path": "ggml/src/ggml-cuda/top-k.cu",
@@ -170,32 +160,28 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "cdc10a75970fe753ea50552158129d411b39d478",
-          "finalBlob": "263b05ee728a7da74ace23c455dac8ec75c5893b",
-          "previousBlob": "cdc10a75970fe753ea50552158129d411b39d478"
+          "finalBlob": "263b05ee728a7da74ace23c455dac8ec75c5893b"
         },
         {
           "path": "gguf-py/gguf/gguf_reader.py",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "bf3e083800b01c822989c096f0d875dc750ab022",
-          "finalBlob": "d392ca6780259293f18861154b7496b279038b28",
-          "previousBlob": "bf3e083800b01c822989c096f0d875dc750ab022"
+          "finalBlob": "d392ca6780259293f18861154b7496b279038b28"
         },
         {
           "path": "gguf-py/gguf/gguf_writer.py",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "cf7b367e520ee3af1f3b056c262de93b66318e50",
-          "finalBlob": "cf4ec2eff46b0f647e066a5760f5e32918011e63",
-          "previousBlob": "cf7b367e520ee3af1f3b056c262de93b66318e50"
+          "finalBlob": "cf4ec2eff46b0f647e066a5760f5e32918011e63"
         },
         {
           "path": "include/llama.h",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "1805ed0559f92a818dfe951b012608ee2be3115c",
-          "finalBlob": "5b63092b3bb999f68e1b63fd5488fa2207af04ab",
-          "previousBlob": "601fcd1eac17ce398073a00cc83ff856dd6f17dd"
+          "finalBlob": "5b63092b3bb999f68e1b63fd5488fa2207af04ab"
         },
         {
           "path": "src/CMakeLists.txt",
@@ -230,8 +216,7 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "8675f6087336069c43dffff0435002bb4358c6f5",
-          "finalBlob": "fcc2e427a57b31597d1c0dd3de3d4c40f2698a05",
-          "previousBlob": "00c648eaec5c27aecadbdef7c0c1528c89a94e16"
+          "finalBlob": "fcc2e427a57b31597d1c0dd3de3d4c40f2698a05"
         },
         {
           "path": "src/llama-context.h",
@@ -245,16 +230,14 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "b592de18c79470243ece446cb7db1ca00b0b803b",
-          "finalBlob": "a77463e239e630fa3622de07b158d7c4f60d6a26",
-          "previousBlob": "4dffdc345d10d6cba198831cf040b40191a898fe"
+          "finalBlob": "a77463e239e630fa3622de07b158d7c4f60d6a26"
         },
         {
           "path": "src/llama-graph.cpp",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "0b3bab612375b27b357971287857826dcc8b66e8",
-          "finalBlob": "321fc81e783d904dc271351763dde63ec87928ce",
-          "previousBlob": "ffdb9bdb2348be65a21747168b99ae9e154c9eb5"
+          "finalBlob": "321fc81e783d904dc271351763dde63ec87928ce"
         },
         {
           "path": "src/llama-graph.h",
@@ -401,24 +384,21 @@
           "status": "added",
           "mode": "100644",
           "baseBlob": null,
-          "finalBlob": "21a66f95f8fba17786d4931d83f06e1aefdb4a8e",
-          "previousBlob": "508d971c25405067716b9f067913582c6aa68631"
+          "finalBlob": "21a66f95f8fba17786d4931d83f06e1aefdb4a8e"
         },
         {
           "path": "src/siliang-moe-runtime.h",
           "status": "added",
           "mode": "100644",
           "baseBlob": null,
-          "finalBlob": "12a9724bf6f9229d71d81e2e34320a28e9b350a3",
-          "previousBlob": "2e374427813aad8142028a6d8c738d433842dc12"
+          "finalBlob": "12a9724bf6f9229d71d81e2e34320a28e9b350a3"
         },
         {
           "path": "tests/CMakeLists.txt",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "9b3a4fcc4bbf6afc77cc8554fa14412722b887b4",
-          "finalBlob": "d6e6bbd16d1fc770e0f5bc5a78a95a8374f130e8",
-          "previousBlob": "8244dcbb99f2fb414f49a9a4aaf2e6f29bc5906f"
+          "finalBlob": "d6e6bbd16d1fc770e0f5bc5a78a95a8374f130e8"
         },
         {
           "path": "tests/test-arg-parser.cpp",
@@ -432,39 +412,36 @@
           "status": "modified",
           "mode": "100644",
           "baseBlob": "5a8a196c1f35f36d46f5793181ef748be2472f5e",
-          "finalBlob": "d4708cbbe6e2e5e2b9dd6e569acc8d2ffcad50dc",
-          "previousBlob": "5a8a196c1f35f36d46f5793181ef748be2472f5e"
+          "finalBlob": "d4708cbbe6e2e5e2b9dd6e569acc8d2ffcad50dc"
         },
         {
           "path": "tests/test-recurrent-state-rollback.cpp",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "fdac344d8990ecb995e025d47fb38e8243c09179",
-          "finalBlob": "fbf778532465af0996a100fa01278955f2753b25",
-          "previousBlob": "fdac344d8990ecb995e025d47fb38e8243c09179"
+          "finalBlob": "fbf778532465af0996a100fa01278955f2753b25"
         },
         {
           "path": "tests/test-siliang-ffn.cpp",
           "status": "added",
           "mode": "100644",
           "baseBlob": null,
-          "finalBlob": "6dbafe2c7d259b54d49da4840e2e6b8ee4c2c3c6"
+          "finalBlob": "0bab8294c5278ae06440ee8e26f129877f63b3d6",
+          "previousBlob": "6dbafe2c7d259b54d49da4840e2e6b8ee4c2c3c6"
         },
         {
           "path": "tests/test-siliang-prefill.cpp",
           "status": "added",
           "mode": "100644",
           "baseBlob": null,
-          "finalBlob": "a316e246fd9ca75c4026cdea7af77f98b3c0250f",
-          "previousBlob": "d4237159e5c1f1c284c5c466a13fc93ec4e17db2"
+          "finalBlob": "a316e246fd9ca75c4026cdea7af77f98b3c0250f"
         },
         {
           "path": "tools/server/server-context.cpp",
           "status": "modified",
           "mode": "100644",
           "baseBlob": "e95fb63ab3cca4352f627738edb077ce8413b31f",
-          "finalBlob": "633f378f70bfdc1614d04b88442f2363b3afae80",
-          "previousBlob": "dabeccf6843172be0e7cc9492818aecd388e6d70"
+          "finalBlob": "633f378f70bfdc1614d04b88442f2363b3afae80"
         }
       ]
     }

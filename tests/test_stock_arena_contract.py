@@ -26,6 +26,16 @@ def function_body(source: str, signature: str) -> str:
 
 
 class StockArenaSourceContractTests(unittest.TestCase):
+    def test_strided_host_experts_are_not_automatically_copied_as_packed_banks(self) -> None:
+        source = (Path(__file__).resolve().parents[1] / "ggml/src/ggml-backend.cpp").read_text(encoding="utf-8")
+        auto = source.index("if (sched->op_offload &&")
+        decision = source[auto:source.index("ggml_backend_offload_op(sched->backends[b]", auto)]
+        self.assertIn("ggml_backend_buffer_is_host(src->buffer)", decision)
+        self.assertIn("i == 0 && tensor->op == GGML_OP_MUL_MAT_ID", decision)
+        self.assertIn("src->nb[2] != src->nb[1] * (size_t) src->ne[1]", decision)
+        self.assertIn("keeping strided host experts on CPU", decision)
+        self.assertIn("return src_backend_id;", decision)
+
     def test_selected_cpu_variant_exposes_backend_scoped_cache_api(self) -> None:
         for proc_name in (
             "ggml_backend_cpu_siliangem_configure",

@@ -33,11 +33,15 @@ int main() {
 
     ggml_context * ctx = ggml_init({ 8 * 1024 * 1024, nullptr, false });
     assert(ctx != nullptr);
-    auto gate = ggml_new_tensor_3d(ctx, GGML_TYPE_IQ2_XS, 256, 96, 4);
-    auto up   = ggml_new_tensor_3d(ctx, GGML_TYPE_IQ2_XS, 256, 96, 4);
+    // Alternate gate and up projections in file order. Expert 3 reaches the
+    // very last projection, where an extra full stride would exceed the bank.
+    auto bank = ggml_new_tensor_3d(ctx, GGML_TYPE_IQ2_XS, 256, 96, 8);
+    fill_bank(bank, 7);
+    auto gate = ggml_view_3d(ctx, bank, 256, 96, 4, bank->nb[1], 2*bank->nb[2], 0);
+    auto up = ggml_view_3d(ctx, bank, 256, 96, 4, bank->nb[1], 2*bank->nb[2], bank->nb[2]);
+    assert(!ggml_is_contiguous(gate) && !ggml_is_contiguous(up));
+    assert(ggml_nbytes(up) + bank->nb[2] == ggml_nbytes(bank));
     auto down = ggml_new_tensor_3d(ctx, GGML_TYPE_IQ4_NL, 96, 71, 4);
-    fill_bank(gate, 7);
-    fill_bank(up, 23);
     fill_bank(down, 61);
     auto x = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 256);
     for (int i = 0; i < 256; ++i) {

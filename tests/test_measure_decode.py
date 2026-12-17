@@ -9,8 +9,11 @@ class MeasurementTests(unittest.TestCase):
         times = iter((5000, 1000, 3000))
 
         def post(path, **body):
+            if path == "/apply-template":
+                self.assertEqual(profile, "other")
+                return {"prompt": "formatted"}
             if path == "/tokenize":
-                self.assertFalse(body["add_special"])
+                self.assertEqual(body["add_special"], body["content"] == "formatted")
                 self.assertTrue(body["parse_special"])
                 return {"tokens": [2] if body["content"] == measure_decode.COUNT else [1]}
             self.assertEqual(path, "/completion")
