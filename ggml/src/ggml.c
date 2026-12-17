@@ -1099,9 +1099,10 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "OPT_STEP_SGD",
 
     "GLU",
+    "SILIANG_MOE_FFN",
 };
 
-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
+static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1214,9 +1215,10 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "sgd(x)",
 
     "glu(x)",
+    "siliang_moe_ffn(g,u,d,x,ids)",
 };
 
-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
+static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -3412,6 +3414,46 @@ struct ggml_tensor * ggml_mul_mat_id(
     result->src[1] = b;
     result->src[2] = ids;
 
+    return result;
+}
+
+static bool ggml_siliang_ffn_bank(const struct ggml_tensor * w, enum ggml_type type) {
+    if (!w || w->type != type || w->ne[0] <= 0 || w->ne[0] > INT_MAX ||
+            w->ne[1] <= 0 || w->ne[1] > INT_MAX || w->ne[2] <= 0 || w->ne[2] > INT_MAX ||
+            w->ne[3] != 1 || w->ne[0] % ggml_blck_size(type) != 0) {
+        return false;
+    }
+    const size_t row = ggml_row_size(type, w->ne[0]);
+    return w->nb[0] == ggml_type_size(type) && w->nb[1] == row &&
+        w->nb[2] / row >= (size_t) w->ne[1];
+}
+
+bool ggml_siliang_moe_ffn_supported(
+        const struct ggml_tensor * gate, const struct ggml_tensor * up,
+        const struct ggml_tensor * down, const struct ggml_tensor * x,
+        const struct ggml_tensor * ids, bool plain_swiglu) {
+    if (!plain_swiglu || !ggml_siliang_ffn_bank(gate, GGML_TYPE_IQ2_XS) ||
+            !ggml_siliang_ffn_bank(up, GGML_TYPE_IQ2_XS) ||
+            !ggml_siliang_ffn_bank(down, GGML_TYPE_IQ4_NL) || !x || !ids) {
+        return false;
+    }
+    return ggml_are_same_shape(gate, up) && down->ne[0] == gate->ne[1] && down->ne[2] == gate->ne[2] &&
+        x->type == GGML_TYPE_F32 && ggml_is_vector(x) && x->ne[0] == gate->ne[0] && ggml_is_contiguous(x) &&
+        ids->type == GGML_TYPE_I32 && ggml_is_vector(ids) && ggml_is_contiguous(ids) &&
+        ids->ne[0] > 0 && ids->ne[0] < INT_MAX / ((gate->ne[1] + 63) / 64 + 1);
+}
+
+struct ggml_tensor * ggml_siliang_moe_ffn(
+        struct ggml_context * ctx, struct ggml_tensor * gate, struct ggml_tensor * up,
+        struct ggml_tensor * down, struct ggml_tensor * x, struct ggml_tensor * ids) {
+    GGML_ASSERT(ggml_siliang_moe_ffn_supported(gate, up, down, x, ids, true));
+    struct ggml_tensor * result = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, down->ne[1], ids->ne[0]);
+    result->op = GGML_OP_SILIANG_MOE_FFN;
+    result->src[0] = gate;
+    result->src[1] = up;
+    result->src[2] = down;
+    result->src[3] = x;
+    result->src[4] = ids;
     return result;
 }
 

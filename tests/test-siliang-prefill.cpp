@@ -1,4 +1,5 @@
 #include "../src/siliang-moe-runtime.h"
+#include "../src/identity-order.h"
 
 #include <cstdint>
 #include <type_traits>
@@ -181,7 +182,33 @@ static void test_hybrid_cost_table_ties_and_bounds_keep_gpu() {
     assert(!table.build(hybrid_cost(100, 900, 100, 100, 700, 1), 0));
 }
 
+static void test_pinned_only_warmup_and_identity_order() {
+    siliang_moe_hybrid::cost_table table;
+    assert(table.build(hybrid_cost(350, 650, 400, 40, 900, 170), 10));
+    const uint8_t expected[] = {0, 0, 1, 1, 2, 2, 2, 3, 3, 4, 4};
+    for (uint32_t count = 0; count <= 10; ++count) {
+        const auto route = hybrid_route(count, 0, 0, 0);
+        assert(table.lookup(route, 40).pinned == expected[count]);
+        assert(table.lookup(route, 100).pinned == count);
+    }
+    for (const auto & route : {hybrid_route(5, 1, 0, 0), hybrid_route(5, 0, 1, 0), hybrid_route(5, 0, 0, 1)}) {
+        const auto original = table.lookup(route);
+        const auto mixed = table.lookup(route, 100);
+        assert(original.pinned == mixed.pinned && original.l2 == mixed.l2 && original.miss == mixed.miss);
+    }
+    assert(table.lookup(hybrid_route(11, 0, 0, 0), 40).pinned == 0);
+    const std::vector<int64_t> a {0, 7, 9, 123, 27, 119};
+    const std::vector<int64_t> b {27, 123, 7, 119, 0, 9};
+    const auto left = siliang_identity_order::order(a);
+    const auto right = siliang_identity_order::order(b);
+    assert(left.size() == a.size() && right.size() == b.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        assert(a[left[i]] == b[right[i]]);
+    }
+}
+
 int main() {
+    test_pinned_only_warmup_and_identity_order();
     test_batch_union_preserves_first_seen_order_and_choice_mapping();
     test_union_capacity_is_fail_closed();
     test_large_microbatch_is_bounded_by_expert_count();

@@ -1613,7 +1613,8 @@ int ggml_siliangem_cache_state_configure(
         const struct ggml_siliangem_cache_config * config,
         const struct ggml_siliangem_source_desc * source) {
     if (!state || !config || !source ||
-        config->struct_size < sizeof(*config) || source->struct_size < sizeof(*source)) return 0;
+        config->struct_size < offsetof(struct ggml_siliangem_cache_config, initial_commit_bytes) ||
+        source->struct_size < sizeof(*source)) return 0;
 
     ggml_siliangem_cache_state_reset(state);
     siliangem_bind_state(state);
@@ -1625,6 +1626,7 @@ int ggml_siliangem_cache_state_configure(
 
     state->enabled = config->enabled != 0;
     state->capacity_mib = config->capacity_mib;
+    state->initial_commit_bytes = config->struct_size >= sizeof(*config) ? config->initial_commit_bytes : 0;
     state->policy = (int) config->policy;
     state->deferred_io = config->deferred_io != 0;
     state->verbose = config->verbose != 0;
@@ -1992,6 +1994,7 @@ int ggml_siliangem_cache_state_store_cached_expert_at_slot(
         return 0;
     }
 
+    if (!siliangem_commit_slot(slot)) return 0;
     uint8_t * destination = g_siliangem.arena + (size_t) slot * g_siliangem.expert_bytes;
     for (uint32_t part = 0; part < part_count; ++part) {
         uint32_t offset = 0;
@@ -2495,6 +2498,8 @@ static void ggml_compute_forward_mul_mat_id(
 
 /////////////////////////////////
 
+#include "siliang-moe-ffn.inc"
+
 static void ggml_compute_forward(struct ggml_compute_params * params, struct ggml_tensor * tensor) {
     GGML_ASSERT(params);
 
@@ -2624,6 +2629,9 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_mul_mat(params, tensor);
             } break;
+        case GGML_OP_SILIANG_MOE_FFN:
+            ggml_compute_forward_siliang_moe_ffn(params, tensor);
+            break;
         case GGML_OP_MUL_MAT_ID:
             {
                 ggml_compute_forward_mul_mat_id(params, tensor);
@@ -3117,6 +3125,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
         case GGML_OP_CONCAT:
         case GGML_OP_MUL_MAT:
         case GGML_OP_MUL_MAT_ID:
+        case GGML_OP_SILIANG_MOE_FFN:
         case GGML_OP_OUT_PROD:
             {
                 n_tasks = n_threads;
@@ -3651,6 +3660,9 @@ struct ggml_cplan ggml_graph_plan(
                             cur = GGML_PAD(cur, 64) + n_tasks * ggml_cpu_iqp_scratch_size(node);
                         }
                     } break;
+                case GGML_OP_SILIANG_MOE_FFN:
+                    cur = siliang_ffn_work_size(node);
+                    break;
                 case GGML_OP_MUL_MAT_ID:
                     {
                         cur = 0;

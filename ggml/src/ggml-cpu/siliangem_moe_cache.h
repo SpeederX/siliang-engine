@@ -108,6 +108,7 @@ typedef struct {
     uint32_t *em_pbytes;
 
     uint8_t *arena;              /* nslots * expert_bytes, sector aligned */
+    size_t committed_bytes;
     siliangem_slot *slots;
     uint32_t nslots;
 
@@ -412,6 +413,7 @@ struct ggml_siliangem_cache_state {
     int init_attempted;
     int enabled;
     uint32_t capacity_mib;
+    uint64_t initial_commit_bytes;
     int policy;
     int deferred_io;
     int verbose;
@@ -1188,9 +1190,15 @@ have_geometry:
 
     /* VirtualAlloc is page aligned, which satisfies the unbuffered requirement
      * that the destination buffer be sector aligned. */
-    g_siliangem.arena = (uint8_t *) VirtualAlloc(
-        NULL, (SIZE_T) g_siliangem.nslots * g_siliangem.expert_bytes,
-        MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    const SIZE_T reserved = (SIZE_T) g_siliangem.nslots * g_siliangem.expert_bytes;
+    const uint64_t prefix = siliangem_tls_state->initial_commit_bytes;
+    const int lazy = prefix && prefix < reserved;
+    g_siliangem.arena = (uint8_t *) VirtualAlloc(NULL, reserved,
+        lazy ? MEM_RESERVE : MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (lazy && g_siliangem.arena && !VirtualAlloc(g_siliangem.arena, (SIZE_T) prefix, MEM_COMMIT, PAGE_READWRITE)) {
+        VirtualFree(g_siliangem.arena, 0, MEM_RELEASE);
+        g_siliangem.arena = NULL;
+    }
     if (!g_siliangem.arena) {
         fprintf(stderr, "siliangem: cannot commit %llu MiB - using mmap\n",
                 (unsigned long long) budget);
@@ -1198,6 +1206,8 @@ have_geometry:
         return;
     }
 
+    g_siliangem.committed_bytes = lazy ? (size_t) prefix : reserved;
+    if (lazy) fprintf(stderr, "siliangem[lazy]: reserved=%zu initial=%zu bytes\n", reserved, g_siliangem.committed_bytes);
     g_siliangem.mask = 1;
     while (g_siliangem.mask < g_siliangem.nslots * 2u) g_siliangem.mask <<= 1;
     g_siliangem.mask -= 1;
@@ -1650,6 +1660,27 @@ static uint32_t siliangem_policy_choose_slot(
     return candidate;
 }
 
+/* Only the cache writer grows the prefix, before publishing a new key. Keep
+ * the base address and all registered CUDA ranges fixed for the arena lifetime. */
+static int siliangem_commit_slot(uint32_t slot) {
+    if (slot >= g_siliangem.nslots) return 0;
+    const size_t required = ((size_t) slot + 1) * g_siliangem.expert_bytes;
+    const size_t old = g_siliangem.committed_bytes;
+    if (required <= old) return 1;
+    const size_t capacity = (size_t) g_siliangem.nslots * g_siliangem.expert_bytes;
+    const size_t chunk = (size_t) 64 << 20;
+    const size_t extra = (chunk - required % chunk) % chunk;
+    const size_t end = extra > capacity - required ? capacity : required + extra;
+    if (!VirtualAlloc(g_siliangem.arena + old, end - old, MEM_COMMIT, PAGE_READWRITE)) {
+        fprintf(stderr, "siliangem[lazy]: commit failed slot=%u from=%zu to=%zu winerr=%lu\n",
+                slot, old, end, (unsigned long) GetLastError());
+        return 0;
+    }
+    g_siliangem.committed_bytes = end;
+    if (g_siliangem.mem_report) fprintf(stderr, "siliangem[lazy]: committed=%zu bytes\n", end);
+    return 1;
+}
+
 /* Ensure every expert selected this call is resident. Misses are issued as one
  * batch of overlapped unbuffered reads, so they queue on the device together
  * rather than serializing. Called on ith == 0 before the barrier. */
@@ -1688,6 +1719,7 @@ static int siliangem_prepare(const char *name, const int64_t *counts, int n_as) 
     uint32_t   slot_of[SILIANGEM_MAX_BATCH];
     uint32_t   transient_of[SILIANGEM_MAX_BATCH];
     int        nmiss = 0;
+    int        commit_ok = 1;
 
     for (int a = 0; a < n_as && nmiss < SILIANGEM_MAX_BATCH; a++) {
         if (counts[a] == 0) continue;
@@ -1717,6 +1749,10 @@ static int siliangem_prepare(const char *name, const int64_t *counts, int n_as) 
             g_siliangem.transient_keys[transient_index] = key;
             fetch_destination = g_siliangem.transient_arena + (size_t) transient_index * g_siliangem.expert_bytes;
         } else {
+            if (!siliangem_commit_slot(s)) {
+                commit_ok = 0;
+                break; // retire all earlier overlapped reads before returning
+            }
             int was_occupied = (g_siliangem.slots[s].key != SILIANGEM_EMPTY);
             g_siliangem.slots[s].key   = key;
             g_siliangem.slots[s].stamp = ++g_siliangem.clock;
@@ -1792,7 +1828,7 @@ static int siliangem_prepare(const char *name, const int64_t *counts, int n_as) 
         g_siliangem.wait_ns += (uint64_t)(siliangem_now_ns() - t_start);
     }
     siliangem_maybe_report();
-    return 1;
+    return commit_ok;
 }
 
 /* ---- deferred-wait path --------------------------------------------------
@@ -1886,6 +1922,10 @@ static int siliangem_prepare_async(const char *name, const int64_t *counts, int 
             g_siliangem.transient_keys[transient_index] = key;
             fetch_destination = g_siliangem.transient_arena + (size_t) transient_index * g_siliangem.expert_bytes;
         } else {
+            if (!siliangem_commit_slot(s)) {
+                siliangem_wait();
+                return 0;
+            }
             int was_occupied = (g_siliangem.slots[s].key != SILIANGEM_EMPTY);
             g_siliangem.slots[s].key = key;
             g_siliangem.slots[s].stamp = ++g_siliangem.clock;

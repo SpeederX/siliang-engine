@@ -1,5 +1,5 @@
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 63e342776d549b6abaf9c4aef5543a729e6dfd97..99fba78ea8e1c06c42bd2aa8d4c2f48becfc0e4a 100644
+index 63e342776d549b6abaf9c4aef5543a729e6dfd97..4c802eeadd9490521f74b94aa9b5e3bd6d47150d 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
 @@ -30,6 +30,7 @@
@@ -85,7 +85,7 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..99fba78ea8e1c06c42bd2aa8d4c2f48b
  static const std::vector<common_arg> & get_common_arg_defs() {
      static const std::vector<common_arg> options = [] {
          common_params params;
-@@ -877,6 +946,93 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
+@@ -877,6 +946,115 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
      // parse all CLI args now, so that -hf is available below for remote preset resolution
      parse_cli_args();
  
@@ -110,6 +110,23 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..99fba78ea8e1c06c42bd2aa8d4c2f48b
 +            "error: --expert-cache-hybrid and --expert-cache-hybrid-cost require --expert-cache-l1-k > 0 and "
 +            "--expert-cache-l2-mib > 0; CPU experts are served by L2\n");
 +    }
++    if (expert_cache.l2_lazy && (!expert_cache.l2_pinned_mib || !expert_cache.l2_mib)) {
++        throw std::invalid_argument("lazy L2 needs an L2 cache with a pinned prefix");
++    }
++    if (expert_cache.hybrid_pinned_cpu_pct && (!expert_cache.hybrid_activation_only || !expert_cache.l2_pinned_mib)) {
++        throw std::invalid_argument("pinned CPU percentage requires activation-only and pinned L2");
++    }
++    if (expert_cache.hybrid_stream_miss && (!expert_cache.hybrid_activation_only ||
++            !expert_cache.decode_l2_retain || !expert_cache.l2_pinned_mib)) {
++        throw std::invalid_argument("streaming a miss requires activation-only, decode L2 retention and pinned L2");
++    }
++    if ((expert_cache.hybrid_activation_only && (!expert_cache.hybrid || !expert_cache.hybrid_gpu_skip_cpu || expert_cache.demote_k_hot || expert_cache.l1_k_decode != 0)) ||
++        (expert_cache.hybrid_activation_warmup && !expert_cache.hybrid_activation_only)) {
++        throw std::invalid_argument("error: activation-only requires hybrid, GPU CPU-row skipping, no K demotion and no decode-tail extension\n");
++    }
++    if (expert_cache.hybrid_gpu_skip_cpu && !expert_cache.hybrid) {
++        throw std::invalid_argument("error: --expert-cache-hybrid-gpu-skip-cpu requires --expert-cache-hybrid\n");
++    }
 +    if (expert_cache.l2_pinned_mib != 0 &&
 +        (expert_cache.l1_k == 0 || expert_cache.l2_mib == 0 || expert_cache.l2_pinned_mib > expert_cache.l2_mib)) {
 +        throw std::invalid_argument(
@@ -118,6 +135,11 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..99fba78ea8e1c06c42bd2aa8d4c2f48b
 +    if (expert_cache.prefill_l2_retain && (!expert_cache.prefill || expert_cache.l2_mib == 0)) {
 +        throw std::invalid_argument(
 +            "error: --expert-cache-prefill-l2-retain requires --expert-cache-prefill and --expert-cache-l2-mib > 0\n");
++    }
++    if (expert_cache.decode_l2_retain &&
++        (expert_cache.l1_k == 0 || expert_cache.l2_mib == 0 || expert_cache.demote_k_hot)) {
++        throw std::invalid_argument(
++            "error: --expert-cache-decode-l2-retain requires --expert-cache-l1-k > 0, --expert-cache-l2-mib > 0, and --demote-k-hot off\n");
 +    }
 +    if (expert_cache.prefill_layer_major && !expert_cache.prefill) {
 +        throw std::invalid_argument("error: --expert-cache-prefill-layer-major requires --expert-cache-prefill\n");
@@ -179,7 +201,7 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..99fba78ea8e1c06c42bd2aa8d4c2f48b
      postprocess_cpu_params(params.cpuparams,       nullptr);
      postprocess_cpu_params(params.cpuparams_batch, &params.cpuparams);
  
-@@ -1709,6 +1865,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -1709,6 +1887,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
              params.checkpoint_min_step = value;
          }
      ).set_env("LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT").set_examples({LLAMA_EXAMPLE_SERVER}));
@@ -195,7 +217,7 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..99fba78ea8e1c06c42bd2aa8d4c2f48b
      add_opt(common_arg(
          {"-cram", "--cache-ram"}, "N",
          string_format("set the maximum cache size in MiB (default: %d, -1 - no limit, 0 - disable)"
-@@ -2702,6 +2867,234 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -2702,6 +2889,295 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
              else { throw std::invalid_argument("invalid value"); }
          }
      ).set_env("LLAMA_ARG_LOAD_MODE"));
@@ -296,6 +318,67 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..99fba78ea8e1c06c42bd2aa8d4c2f48b
 +        "with the slfu L2 policy so one prefill pass does not flush L2 (default: disabled)",
 +        [](common_params & params) {
 +            params.expert_cache.prefill_l2_retain = true;
++            params.expert_cache.tier_configured = true;
++        }
++    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
++    add_opt(common_arg(
++        {"--expert-cache-decode-l2-retain"},
++        "decode keeps CPU cache copies after ordinary K promotion; normal L2 eviction still applies. "
++        "Requires --expert-cache, L1 K and L2, and --demote-k-hot off (default: disabled)",
++        [](common_params & params) {
++            params.expert_cache.decode_l2_retain = true;
++            params.expert_cache.tier_configured = true;
++        }
++    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
++    add_opt(common_arg(
++        {"--expert-cache-hybrid-gpu-skip-cpu"},
++        "CUDA skips expert rows assigned to CPU during hybrid decode. Requires --expert-cache-hybrid "
++        "and a compatible CUDA backend; currently IQ2_XS and IQ4_NL only (default: disabled)",
++        [](common_params & params) {
++            params.expert_cache.hybrid_gpu_skip_cpu = true;
++            params.expert_cache.tier_configured = true;
++        }
++    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
++    add_opt(common_arg(
++        {"--expert-cache-hybrid-activation-only"},
++        "CPU expert prefill, then freeze K and run misses on CPU unless streaming is explicitly enabled. "
++        "Requires hybrid, GPU CPU-row skipping, no K demotion and no decode-tail extension (experimental, default: disabled)",
++        [](common_params & params) {
++            params.expert_cache.hybrid_activation_only = true;
++            params.expert_cache.tier_configured = true;
++        }
++    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
++    add_opt(common_arg(
++        {"--expert-cache-l2-lazy"},
++        "reserve L2 and commit the unpinned tail on first use (Windows, pinned prefix required)",
++        [](common_params & params) {
++            params.expert_cache.l2_lazy = true;
++            params.expert_cache.tier_configured = true;
++        }
++    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
++    add_opt(common_arg(
++        {"--expert-cache-hybrid-pinned-cpu-pct"}, "PERCENT",
++        "CPU share for pinned-only warmup routes (1-100, default: use hybrid costs)",
++        [](common_params & params, int value) {
++            if (value < 1 || value > 100) throw std::invalid_argument("pinned CPU percentage must be in [1,100]");
++            params.expert_cache.hybrid_pinned_cpu_pct = static_cast<uint32_t>(value);
++            params.expert_cache.tier_configured = true;
++        }
++    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
++    add_opt(common_arg(
++        {"--expert-cache-hybrid-stream-miss"},
++        "after K freezes, send at most one pinned L2 miss per layer through R (requires activation-only and decode L2 retention)",
++        [](common_params & params) {
++            params.expert_cache.hybrid_stream_miss = true;
++            params.expert_cache.tier_configured = true;
++        }
++    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
++    add_opt(common_arg(
++        {"--expert-cache-hybrid-activation-warmup"}, "N",
++        "initial decode steps before freezing K (default: 0)",
++        [](common_params & params, int value) {
++            if (value < 0 || value > 1000000) throw std::invalid_argument("invalid activation-only warmup");
++            params.expert_cache.hybrid_activation_warmup = static_cast<uint32_t>(value);
 +            params.expert_cache.tier_configured = true;
 +        }
 +    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
@@ -430,7 +513,7 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..99fba78ea8e1c06c42bd2aa8d4c2f48b
      add_opt(common_arg(
          {"-lzm", "--lazy-mode"}, "MODE",
          "on-demand reading of certain tensors, for example per-layer embeddings (default: auto)\n"
-@@ -2743,6 +3136,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -2743,6 +3219,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
          "print list of available devices and exit",
          [](common_params &) {
              common_print_available_devices();
@@ -441,7 +524,7 @@ index 63e342776d549b6abaf9c4aef5543a729e6dfd97..99fba78ea8e1c06c42bd2aa8d4c2f48b
          }
      ));
 diff --git a/common/common.cpp b/common/common.cpp
-index 364688ef466dab454e278e4e7c8f85864e39f432..e71da00dae2766a165ecdf9fbcccaef01448ef74 100644
+index 364688ef466dab454e278e4e7c8f85864e39f432..bb9fa052763cf64aa50fab733847668ad4ac77cc 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
 @@ -9,6 +9,7 @@
@@ -698,7 +781,24 @@ index 364688ef466dab454e278e4e7c8f85864e39f432..e71da00dae2766a165ecdf9fbcccaef0
      return res;
  }
  
-@@ -1687,7 +1874,7 @@ void common_memory::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, lla
+@@ -1673,6 +1860,16 @@ void common_memory::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) cons
+     }
+ }
+ 
++bool common_memory::seq_rm_or_clear(llama_seq_id seq_id, llama_pos p0, llama_pos p1) const {
++    if (llama_memory_seq_rm(llama_get_memory(ctx_tgt), seq_id, p0, p1) &&
++            (ctx_dft == nullptr || llama_memory_seq_rm(llama_get_memory(ctx_dft), seq_id, p0, p1))) {
++        return true;
++    }
++
++    seq_rm(seq_id, -1, -1);
++    return false;
++}
++
+ void common_memory::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) const {
+     common_context_seq_cp(ctx_tgt, seq_id_src, seq_id_dst, p0, p1);
+     if (ctx_dft) {
+@@ -1687,7 +1884,7 @@ void common_memory::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, lla
      }
  }
  
@@ -707,7 +807,7 @@ index 364688ef466dab454e278e4e7c8f85864e39f432..e71da00dae2766a165ecdf9fbcccaef0
      std::vector<llama_adapter_lora *> loras;
      std::vector<float> scales;
  
-@@ -1696,7 +1883,7 @@ void common_set_adapter_lora(struct llama_context * ctx, std::vector<common_adap
+@@ -1696,7 +1893,7 @@ void common_set_adapter_lora(struct llama_context * ctx, std::vector<common_adap
          scales.push_back(la.scale);
      }
  
@@ -716,7 +816,7 @@ index 364688ef466dab454e278e4e7c8f85864e39f432..e71da00dae2766a165ecdf9fbcccaef0
  }
  
  struct llama_model_params common_model_params_to_llama(common_params & params) {
-@@ -1741,6 +1928,20 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
+@@ -1741,6 +1938,20 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
  struct llama_context_params common_context_params_to_llama(const common_params & params) {
      auto cparams = llama_context_default_params();
  
@@ -737,7 +837,7 @@ index 364688ef466dab454e278e4e7c8f85864e39f432..e71da00dae2766a165ecdf9fbcccaef0
      cparams.n_ctx             = params.n_ctx;
      cparams.n_seq_max         = params.n_parallel;
      cparams.n_rs_seq          = params.speculative.need_n_rs_seq();
-@@ -1771,6 +1972,38 @@ struct llama_context_params common_context_params_to_llama(const common_params &
+@@ -1771,6 +1982,45 @@ struct llama_context_params common_context_params_to_llama(const common_params &
      cparams.swa_full          = params.swa_full;
      cparams.kv_unified        = params.kv_unified;
  
@@ -772,12 +872,19 @@ index 364688ef466dab454e278e4e7c8f85864e39f432..e71da00dae2766a165ecdf9fbcccaef0
 +    cparams.expert_cache.prefill_l2_retain = params.expert_cache.prefill_l2_retain;
 +    cparams.expert_cache.l1_k_decode = params.expert_cache.l1_k_decode;
 +    cparams.expert_cache.prefill_layer_major = params.expert_cache.prefill_layer_major;
++    cparams.expert_cache.decode_l2_retain = params.expert_cache.decode_l2_retain;
++    cparams.expert_cache.hybrid_gpu_skip_cpu = params.expert_cache.hybrid_gpu_skip_cpu;
++    cparams.expert_cache.hybrid_activation_only = params.expert_cache.hybrid_activation_only;
++    cparams.expert_cache.hybrid_stream_miss = params.expert_cache.hybrid_stream_miss;
++    cparams.expert_cache.l2_lazy = params.expert_cache.l2_lazy;
++    cparams.expert_cache.hybrid_pinned_cpu_pct = params.expert_cache.hybrid_pinned_cpu_pct;
++    cparams.expert_cache.hybrid_activation_warmup = params.expert_cache.hybrid_activation_warmup;
 +
      cparams.type_k = params.cache_type_k;
      cparams.type_v = params.cache_type_v;
  
 diff --git a/common/common.h b/common/common.h
-index 9194d3dcb650a37c10dade1f10b7f1430936db9c..7bc8a90dc6a2abb359a3cfe84cad262396b6795f 100644
+index 9194d3dcb650a37c10dade1f10b7f1430936db9c..abbed473c178a1e621d581a2f59d003b7e83c393 100644
 --- a/common/common.h
 +++ b/common/common.h
 @@ -16,6 +16,7 @@
@@ -788,7 +895,7 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..7bc8a90dc6a2abb359a3cfe84cad2623
  #include <filesystem>
  #include <fstream>
  
-@@ -446,6 +447,67 @@ struct lr_opt {
+@@ -446,6 +447,76 @@ struct lr_opt {
  
  struct ggml_opt_optimizer_params common_opt_lr_pars(void * userdata);
  
@@ -848,6 +955,15 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..7bc8a90dc6a2abb359a3cfe84cad2623
 +    uint32_t l1_k_decode = 0;
 +    // Layer-major bounded prefill (qwen4exp): load each layer's experts once per prompt.
 +    bool prefill_layer_major = false;
++    // Keep CPU cache copies after ordinary decode K promotion.
++    bool decode_l2_retain = false;
++    // CUDA skips the expert rows computed by the CPU branch.
++    bool hybrid_gpu_skip_cpu = false;
++    bool hybrid_activation_only = false;
++    bool hybrid_stream_miss = false;
++    bool l2_lazy = false;
++    uint32_t hybrid_pinned_cpu_pct = 0;
++    uint32_t hybrid_activation_warmup = 0;
 +
 +    // Parser-only presence marker: explicit tier options require --expert-cache.
 +    bool tier_configured = false;
@@ -856,7 +972,7 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..7bc8a90dc6a2abb359a3cfe84cad2623
  struct common_params {
      int32_t n_predict             =    -1; // max. number of new tokens to predict, -1 == no limit
      int32_t n_ctx                 =     0; // context size, 0 == context the model was trained with
-@@ -486,6 +548,8 @@ struct common_params {
+@@ -486,6 +557,8 @@ struct common_params {
  
      enum llama_lazy_mode lazy_mode = LLAMA_LAZY_MODE_AUTO; // on-demand reading of tensors marked by the arch
  
@@ -865,7 +981,7 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..7bc8a90dc6a2abb359a3cfe84cad2623
      common_cpu_params cpuparams;
      common_cpu_params cpuparams_batch;
  
-@@ -630,6 +694,7 @@ struct common_params {
+@@ -630,6 +703,7 @@ struct common_params {
      int32_t n_ctx_checkpoints   = 32;    // max number of context checkpoints per slot
      int32_t kv_unified_per_slot = 0;     // max context per parallel slot; 0 = unset
      int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
@@ -873,7 +989,7 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..7bc8a90dc6a2abb359a3cfe84cad2623
      int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
  
      std::string public_path   = "";                                                                         // NOLINT
-@@ -945,6 +1010,8 @@ struct common_init_result {
+@@ -945,6 +1019,8 @@ struct common_init_result {
  
      llama_model * model();
      llama_context * context();
@@ -882,7 +998,7 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..7bc8a90dc6a2abb359a3cfe84cad2623
  
      common_sampler * sampler(llama_seq_id seq_id);
      void reset_samplers();
-@@ -964,7 +1031,7 @@ struct llama_model_params   common_model_params_to_llama  (      common_params &
+@@ -964,7 +1040,7 @@ struct llama_model_params   common_model_params_to_llama  (      common_params &
  struct llama_context_params common_context_params_to_llama(const common_params & params);
  
  // clear LoRA adapters from context, then apply new list of adapters
@@ -891,6 +1007,15 @@ index 9194d3dcb650a37c10dade1f10b7f1430936db9c..7bc8a90dc6a2abb359a3cfe84cad2623
  
  // model endpoint from env
  std::string common_get_model_endpoint();
+@@ -1017,6 +1093,8 @@ struct common_memory {
+ 
+     // aborts execution on failure
+     void seq_rm (llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
++    // Returns false and clears both contexts if removal is rejected. The caller must clear its prompt metadata.
++    bool seq_rm_or_clear(llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
+     void seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos delta) const;
+     void seq_cp (llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) const;
+ };
 diff --git a/common/speculative.cpp b/common/speculative.cpp
 index 6fdfa4dc33f0514462f8e8d40cdf093a0029a73e..2eb9ce9c722052ef40fdc986e4687ac1354473aa 100644
 --- a/common/speculative.cpp
@@ -973,7 +1098,7 @@ index cc3f8cd36e3549c4f3ed3d6ad5f6b577af4b837b..7a74515c6df84c85157967e882840c50
  }
  #endif
 diff --git a/ggml/include/ggml-cpu.h b/ggml/include/ggml-cpu.h
-index dc6453c6eaa16667f720f987659ad42d03a403a2..d138f1f5ad8bb6cd216f1155989648712a14d38e 100644
+index dc6453c6eaa16667f720f987659ad42d03a403a2..0a0101b047d6a053b0dbc639feba7d8b076f89da 100644
 --- a/ggml/include/ggml-cpu.h
 +++ b/ggml/include/ggml-cpu.h
 @@ -22,6 +22,11 @@ extern "C" {
@@ -988,7 +1113,7 @@ index dc6453c6eaa16667f720f987659ad42d03a403a2..d138f1f5ad8bb6cd216f115598964871
      };
  
      // numa strategies
-@@ -80,6 +85,130 @@ extern "C" {
+@@ -80,6 +85,131 @@ extern "C" {
      // x86
      GGML_BACKEND_API int ggml_cpu_has_sse3       (void);
      GGML_BACKEND_API int ggml_cpu_has_ssse3      (void);
@@ -1024,6 +1149,7 @@ index dc6453c6eaa16667f720f987659ad42d03a403a2..d138f1f5ad8bb6cd216f115598964871
 +        uint32_t verbose;
 +        uint32_t memory_report;
 +        uint32_t mmap_prefetch;
++        uint64_t initial_commit_bytes; // 0 = full arena, otherwise commit this prefix initially
 +    };
 +
 +    // The configure call deep-copies this descriptor and every referenced
@@ -1120,13 +1246,16 @@ index dc6453c6eaa16667f720f987659ad42d03a403a2..d138f1f5ad8bb6cd216f115598964871
      GGML_BACKEND_API int ggml_cpu_has_avx_vnni   (void);
      GGML_BACKEND_API int ggml_cpu_has_avx2       (void);
 diff --git a/ggml/include/ggml-cuda.h b/ggml/include/ggml-cuda.h
-index 1cd81eeaebcdf4abcd46c87ba1a9a46e275aa12b..ce2e5aee685b23a6ecc8c912969b43c352e6389d 100644
+index 1cd81eeaebcdf4abcd46c87ba1a9a46e275aa12b..665561b7788bfa9f49c3bec47b13f90904e6e91c 100644
 --- a/ggml/include/ggml-cuda.h
 +++ b/ggml/include/ggml-cuda.h
-@@ -40,6 +40,110 @@ GGML_BACKEND_API void ggml_backend_cuda_get_device_memory(int device, size_t * f
+@@ -40,6 +40,113 @@ GGML_BACKEND_API void ggml_backend_cuda_get_device_memory(int device, size_t * f
  GGML_BACKEND_API bool ggml_backend_cuda_register_host_buffer(void * buffer, size_t size);
  GGML_BACKEND_API void ggml_backend_cuda_unregister_host_buffer(void * buffer);
  
++// Whether the single-token quantized expert path supports negative IDs as zero rows.
++GGML_BACKEND_API bool ggml_backend_cuda_siliang_mmvq_skip_supported(ggml_backend_t backend, enum ggml_type type);
++
 +// Minimal CUDA synchronization and H2D bridge used by the Siliang MoE arena.
 +// Stream and event handles are private to the CUDA backend and must not be mixed across devices.
 +enum ggml_backend_cuda_siliang_status {
@@ -1234,6 +1363,36 @@ index 1cd81eeaebcdf4abcd46c87ba1a9a46e275aa12b..ce2e5aee685b23a6ecc8c912969b43c3
  GGML_BACKEND_API ggml_backend_reg_t ggml_backend_cuda_reg(void);
  
  #ifdef  __cplusplus
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index 224bdef927ac90bfa07ee39db3247b7bac4f14ec..ecf36c344ef1fc7fa5202ad13c53bbeb2897f2d4 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -601,6 +601,8 @@ extern "C" {
+ 
+         GGML_OP_GLU,
+ 
++        GGML_OP_SILIANG_MOE_FFN,
++
+         GGML_OP_COUNT,
+     };
+ 
+@@ -1503,6 +1505,16 @@ extern "C" {
+             struct ggml_tensor  * b,
+             struct ggml_tensor  * ids);
+ 
++    // Single-token CPU expert FFN for separate gate/up banks and ordinary SwiGLU.
++    GGML_API bool ggml_siliang_moe_ffn_supported(
++            const struct ggml_tensor * gate, const struct ggml_tensor * up,
++            const struct ggml_tensor * down, const struct ggml_tensor * x,
++            const struct ggml_tensor * ids, bool plain_swiglu);
++
++    GGML_API struct ggml_tensor * ggml_siliang_moe_ffn(
++            struct ggml_context * ctx, struct ggml_tensor * gate, struct ggml_tensor * up,
++            struct ggml_tensor * down, struct ggml_tensor * x, struct ggml_tensor * ids);
++
+     // A: m columns, n rows,
+     // B: p columns, n rows,
+     // result is m columns, p rows
 diff --git a/ggml/src/ggml-alloc.c b/ggml/src/ggml-alloc.c
 index a71838eafc69d1cab66dfb87885690a6e1e464d0..7d73bf15df2849ed07b3b370729ffc33874d606e 100644
 --- a/ggml/src/ggml-alloc.c
@@ -1494,7 +1653,7 @@ index 5dd9ec8e628acad32537e87eccfdeb01c1c1dc46..747ca497185a82b1d9960f033e077fb0
  #if defined(_MSC_VER)
  
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index 8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7..e69f8787edf331dd8ed243df304711105e98c200 100644
+index 8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7..2a50043c38484b5b6be0839e2c3df7c506fe6dc5 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
 @@ -6,6 +6,7 @@
@@ -1505,7 +1664,7 @@ index 8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7..e69f8787edf331dd8ed243df30471110
  #include "ggml-impl.h"
  #include "quants.h"
  #include "ggml-threading.h"
-@@ -1547,10 +1548,669 @@ static void * incr_ptr_aligned(void ** p, size_t size, size_t align) {
+@@ -1547,10 +1548,672 @@ static void * incr_ptr_aligned(void ** p, size_t size, size_t align) {
      return ptr;
  }
  
@@ -1574,7 +1733,8 @@ index 8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7..e69f8787edf331dd8ed243df30471110
 +        const struct ggml_siliangem_cache_config * config,
 +        const struct ggml_siliangem_source_desc * source) {
 +    if (!state || !config || !source ||
-+        config->struct_size < sizeof(*config) || source->struct_size < sizeof(*source)) return 0;
++        config->struct_size < offsetof(struct ggml_siliangem_cache_config, initial_commit_bytes) ||
++        source->struct_size < sizeof(*source)) return 0;
 +
 +    ggml_siliangem_cache_state_reset(state);
 +    siliangem_bind_state(state);
@@ -1586,6 +1746,7 @@ index 8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7..e69f8787edf331dd8ed243df30471110
 +
 +    state->enabled = config->enabled != 0;
 +    state->capacity_mib = config->capacity_mib;
++    state->initial_commit_bytes = config->struct_size >= sizeof(*config) ? config->initial_commit_bytes : 0;
 +    state->policy = (int) config->policy;
 +    state->deferred_io = config->deferred_io != 0;
 +    state->verbose = config->verbose != 0;
@@ -1953,6 +2114,7 @@ index 8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7..e69f8787edf331dd8ed243df30471110
 +        return 0;
 +    }
 +
++    if (!siliangem_commit_slot(slot)) return 0;
 +    uint8_t * destination = g_siliangem.arena + (size_t) slot * g_siliangem.expert_bytes;
 +    for (uint32_t part = 0; part < part_count; ++part) {
 +        uint32_t offset = 0;
@@ -2175,7 +2337,7 @@ index 8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7..e69f8787edf331dd8ed243df30471110
      const struct ggml_tensor * src0 = dst->src[0];
      const struct ggml_tensor * src1 = dst->src[1];
      const struct ggml_tensor * ids = dst->src[2];
-@@ -1654,7 +2314,13 @@ static void ggml_compute_forward_mul_mat_id(
+@@ -1654,7 +2317,13 @@ static void ggml_compute_forward_mul_mat_id(
              for (int id = 0; id < n_ids; ++id) {
                  const int32_t i02 = *(const int32_t *) ((const char *) ids->data + iid1*ids->nb[1] + id*ids->nb[0]);
  
@@ -2190,7 +2352,7 @@ index 8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7..e69f8787edf331dd8ed243df30471110
  
                  MMID_MATRIX_ROW(i02, matrix_row_counts[i02]) = (struct mmid_row_mapping) {id, iid1};
                  matrix_row_counts[i02] += 1;
-@@ -1670,21 +2336,109 @@ static void ggml_compute_forward_mul_mat_id(
+@@ -1670,21 +2339,109 @@ static void ggml_compute_forward_mul_mat_id(
  
      ggml_barrier(params->threadpool);
  
@@ -2278,14 +2440,14 @@ index 8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7..e69f8787edf331dd8ed243df30471110
 +                ? siliangem_ptr(src0->name, cur_a, (size_t) nb02, ith, managed_only) : NULL;
 +        if (!cached && siliangem_state && ith == 0 && g_siliangem.ready) {
 +            ++g_siliangem.ptr_declines;
-+        }
+         }
 +        if (cached) {
 +            src0_cur = cached;
 +        } else if (managed_only) {
 +            GGML_ABORT(
 +                "Siliang managed expert source unavailable for tensor %s expert %d; refusing model-backing fallback\n",
 +                src0->name, cur_a);
-         }
++        }
 +#endif
 +        if (src0_cur == NULL) {
 +            // IQP decodes from src0->data, so use it only for model-resident expert bytes
@@ -2307,7 +2469,44 @@ index 8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7..e69f8787edf331dd8ed243df30471110
          const void * wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
          const size_t row_size = ggml_row_size(vec_dot_type, ne10);
  
-@@ -3125,6 +3879,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+@@ -1741,6 +2498,8 @@ static void ggml_compute_forward_mul_mat_id(
+ 
+ /////////////////////////////////
+ 
++#include "siliang-moe-ffn.inc"
++
+ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggml_tensor * tensor) {
+     GGML_ASSERT(params);
+ 
+@@ -1870,6 +2629,9 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+             {
+                 ggml_compute_forward_mul_mat(params, tensor);
+             } break;
++        case GGML_OP_SILIANG_MOE_FFN:
++            ggml_compute_forward_siliang_moe_ffn(params, tensor);
++            break;
+         case GGML_OP_MUL_MAT_ID:
+             {
+                 ggml_compute_forward_mul_mat_id(params, tensor);
+@@ -2363,6 +3125,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
+         case GGML_OP_CONCAT:
+         case GGML_OP_MUL_MAT:
+         case GGML_OP_MUL_MAT_ID:
++        case GGML_OP_SILIANG_MOE_FFN:
+         case GGML_OP_OUT_PROD:
+             {
+                 n_tasks = n_threads;
+@@ -2897,6 +3660,9 @@ struct ggml_cplan ggml_graph_plan(
+                             cur = GGML_PAD(cur, 64) + n_tasks * ggml_cpu_iqp_scratch_size(node);
+                         }
+                     } break;
++                case GGML_OP_SILIANG_MOE_FFN:
++                    cur = siliang_ffn_work_size(node);
++                    break;
+                 case GGML_OP_MUL_MAT_ID:
+                     {
+                         cur = 0;
+@@ -3125,6 +3891,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
          /*.wsize      =*/ cplan->work_size,
          /*.wdata      =*/ cplan->work_data,
          /*.threadpool =*/ tp,
@@ -2316,7 +2515,7 @@ index 8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7..e69f8787edf331dd8ed243df30471110
      };
  
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
-index 1df0f2bb926894eba96beef691ff2bf520ab70b3..7d9ef8cc749e2618c598032f3844eb24fad7c4fb 100644
+index 1df0f2bb926894eba96beef691ff2bf520ab70b3..f7a012436adec139d941dc66b8a3da0e8510ec9c 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.cpp
 +++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
 @@ -107,6 +107,8 @@ struct ggml_backend_cpu_context {
@@ -2538,7 +2737,16 @@ index 1df0f2bb926894eba96beef691ff2bf520ab70b3..7d9ef8cc749e2618c598032f3844eb24
  bool ggml_backend_is_cpu(ggml_backend_t backend) {
      return backend != NULL && ggml_guid_matches(backend->guid, ggml_backend_cpu_guid());
  }
-@@ -676,6 +846,54 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
+@@ -440,6 +610,8 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
+     }
+ 
+     switch (op->op) {
++        case GGML_OP_SILIANG_MOE_FFN:
++            return ggml_siliang_moe_ffn_supported(op->src[0], op->src[1], op->src[2], op->src[3], op->src[4], true);
+         case GGML_OP_CPY:
+         case GGML_OP_SET_ROWS:
+             return
+@@ -676,6 +848,54 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
      if (strcmp(name, "ggml_backend_cpu_set_use_ref") == 0) {
          return (void *)ggml_backend_cpu_set_use_ref;
      }
@@ -2593,12 +2801,233 @@ index 1df0f2bb926894eba96beef691ff2bf520ab70b3..7d9ef8cc749e2618c598032f3844eb24
  
      // threadpool - TODO:  move to ggml-base
      if (strcmp(name, "ggml_threadpool_new") == 0) {
+diff --git a/ggml/src/ggml-cpu/siliang-moe-ffn.inc b/ggml/src/ggml-cpu/siliang-moe-ffn.inc
+new file mode 100644
+index 0000000000000000000000000000000000000000..ce9d9505ab1a98675c95c9485df32403b8a91e10
+--- /dev/null
++++ b/ggml/src/ggml-cpu/siliang-moe-ffn.inc
+@@ -0,0 +1,215 @@
++// Single-token CPU MoE FFN. This file is included in ggml-cpu.c to share the
++// quant dispatch, threadpool, and weight provider used by MUL_MAT_ID.
++enum { SILIANG_FFN_ROWS = 64 };
++
++struct siliang_ffn_team {
++    atomic_int next_gate_tile;
++    int active_slots;
++};
++
++struct GGML_CACHE_ALIGN siliang_ffn_slot {
++    atomic_int remaining_gate_tiles;
++    atomic_int next_down_tile;
++    int output_slot;
++    const char * weight[3];
++};
++
++static size_t siliang_ffn_hidden_stride(const struct ggml_tensor * dst) {
++    return GGML_PAD(ggml_row_size(GGML_TYPE_Q8_0, dst->src[0]->ne[1]), GGML_CACHE_LINE);
++}
++
++static size_t siliang_ffn_work_size(const struct ggml_tensor * dst) {
++    const struct ggml_tensor * gate = dst->src[0];
++    const size_t n_slots = dst->src[4]->ne[0];
++    const size_t hidden = siliang_ffn_hidden_stride(dst);
++    const size_t fixed = GGML_CACHE_LINE - 1 + GGML_PAD(sizeof(struct siliang_ffn_team), GGML_CACHE_LINE) +
++            GGML_PAD(sizeof(int64_t)*(size_t) gate->ne[2], GGML_CACHE_LINE) +
++            GGML_PAD(ggml_row_size(GGML_TYPE_Q8_K, gate->ne[0]), GGML_CACHE_LINE);
++    GGML_ASSERT(n_slots <= (SIZE_MAX - fixed)/(sizeof(struct siliang_ffn_slot) + hidden));
++    return fixed + n_slots*(sizeof(struct siliang_ffn_slot) + hidden);
++}
++
++static void siliang_ffn_prepare_slots(const struct ggml_compute_params * params, struct ggml_tensor * dst,
++        struct siliang_ffn_team * team, struct siliang_ffn_slot * slots, int64_t * counts,
++        int n_gate_tiles) {
++    const struct ggml_tensor * ids = dst->src[4];
++    const int n_experts = (int) dst->src[0]->ne[2];
++    memset(counts, 0, n_experts*sizeof(*counts));
++    team->active_slots = 0;
++    atomic_store_explicit(&team->next_gate_tile, 0, memory_order_relaxed);
++    for (int i = 0; i < ids->ne[0]; ++i) {
++        const int expert = ((const int32_t *) ids->data)[i];
++        if (expert < 0) {
++            memset((char *) dst->data + i*dst->nb[1], 0, (size_t) dst->ne[0]*sizeof(float));
++            continue;
++        }
++        GGML_ASSERT(expert < n_experts);
++        ++counts[expert];
++        struct siliang_ffn_slot * slot = &slots[team->active_slots++];
++        slot->output_slot = i;
++        atomic_store_explicit(&slot->remaining_gate_tiles, n_gate_tiles, memory_order_relaxed);
++        atomic_store_explicit(&slot->next_down_tile, 0, memory_order_relaxed);
++    }
++
++#if defined(_WIN32)
++    struct ggml_siliangem_cache_state * state = params->siliangem_cache;
++    if (state) {
++        siliangem_bind_state(state);
++        for (int role = 0; role < 3; ++role) {
++            const struct ggml_tensor * w = dst->src[role];
++            siliangem_observe_layer(w->name, counts, n_experts, 1);
++            state->reordered = siliangem_prepare_async(w->name, counts, n_experts, state->order,
++                    &state->n_hits, &state->n_active);
++            if (state->reordered) {
++                if (state->n_hits < state->n_active) {
++                    siliangem_wait();
++                }
++            } else if (!siliangem_prepare(w->name, counts, n_experts)) {
++                ggml_moe_prefetch_experts(state, w, counts, n_experts, w->nb[2]);
++            }
++        }
++    }
++#else
++    GGML_UNUSED(params);
++#endif
++    // Preparing another projection can service I/O, reset transient storage,
++    // or evict an entry. Resolve all pointers after all provider mutations.
++    // The provider then stays read-only through the graph's node boundary.
++    for (int role = 0; role < 3; ++role) {
++        const struct ggml_tensor * w = dst->src[role];
++#if defined(_WIN32)
++        const bool managed = w->buffer && ggml_backend_buffer_is_siliang_managed(w->buffer);
++#endif
++        for (int j = 0; j < team->active_slots; ++j) {
++            struct siliang_ffn_slot * slot = &slots[j];
++            const int expert = ((const int32_t *) ids->data)[slot->output_slot];
++            const char * cached = NULL;
++#if defined(_WIN32)
++            if (state) {
++                cached = siliangem_ptr(w->name, expert, w->nb[2], 0, managed);
++                if (!cached && g_siliangem.ready) {
++                    ++g_siliangem.ptr_declines;
++                }
++            }
++            GGML_ASSERT(cached || !managed);
++#endif
++            slot->weight[role] = cached ? cached : (const char *) w->data + (size_t) expert*w->nb[2];
++        }
++    }
++#if defined(_WIN32)
++    if (state) {
++        for (int j = 0; j < team->active_slots; ++j) {
++            const int expert = ((const int32_t *) ids->data)[slots[j].output_slot];
++            if (counts[expert] > 0) {
++                for (int role = 0; role < 3; ++role) {
++                    siliangem_note_cne1(counts[expert]);
++                }
++                counts[expert] = 0;
++            }
++        }
++    }
++#endif
++}
++
++static void siliang_ffn_gate_tile(const struct ggml_tensor * dst, struct siliang_ffn_slot * slot,
++        const char * input_q8k, char * hidden_q8, int tile) {
++    const struct ggml_tensor * gate = dst->src[0];
++    const struct ggml_tensor * up = dst->src[1];
++    const int first = tile*SILIANG_FFN_ROWS;
++    const int n = MIN(gate->ne[1] - first, SILIANG_FFN_ROWS);
++    ggml_vec_dot_t dot = type_traits_cpu[gate->type].vec_dot;
++    float g[SILIANG_FFN_ROWS], u[SILIANG_FFN_ROWS];
++    for (int i = 0; i < n; ++i) {
++        const size_t row = (size_t) first + i;
++        dot((int) gate->ne[0], &g[i], 0, slot->weight[0] + row*gate->nb[1], 0, input_q8k, 0, 1);
++        dot((int) up->ne[0], &u[i], 0, slot->weight[1] + row*up->nb[1], 0, input_q8k, 0, 1);
++    }
++    ggml_vec_swiglu_f32(n, g, g, u);
++    type_traits_cpu[GGML_TYPE_Q8_0].from_float(g, hidden_q8 + ggml_row_size(GGML_TYPE_Q8_0, first), n);
++    // The last decrement publishes every quantized hidden block for this expert.
++    atomic_fetch_add_explicit(&slot->remaining_gate_tiles, -1, memory_order_acq_rel);
++}
++
++static void siliang_ffn_down_tile(struct ggml_tensor * dst, const struct siliang_ffn_slot * slot,
++        const char * hidden_q8, int tile) {
++    const struct ggml_tensor * down = dst->src[2];
++    const int first = tile*SILIANG_FFN_ROWS;
++    const int end = first + (int) MIN(down->ne[1] - first, SILIANG_FFN_ROWS);
++    float * out = (float *) ((char *) dst->data + (size_t) slot->output_slot*dst->nb[1]);
++    ggml_vec_dot_t dot = type_traits_cpu[down->type].vec_dot;
++    for (int i = first; i < end; ++i) {
++        dot((int) down->ne[0], out+i, 0, slot->weight[2] + (size_t) i*down->nb[1], 0, hidden_q8, 0, 1);
++    }
++}
++
++static void ggml_compute_forward_siliang_moe_ffn(const struct ggml_compute_params * params, struct ggml_tensor * dst) {
++    const struct ggml_tensor * gate = dst->src[0];
++    const struct ggml_tensor * down = dst->src[2];
++    const struct ggml_tensor * x = dst->src[3];
++    const int n_slots = (int) dst->src[4]->ne[0];
++    GGML_ASSERT(ggml_siliang_moe_ffn_supported(gate, dst->src[1], down, x, dst->src[4], true));
++    GGML_ASSERT(params->wsize >= siliang_ffn_work_size(dst));
++    const size_t hidden_stride = siliang_ffn_hidden_stride(dst);
++    const int gate_tiles = (int) ((gate->ne[1] + SILIANG_FFN_ROWS - 1)/SILIANG_FFN_ROWS);
++    const int down_tiles = (int) ((down->ne[1] + SILIANG_FFN_ROWS - 1)/SILIANG_FFN_ROWS);
++    GGML_ASSERT((int64_t) n_slots*gate_tiles + params->nth < INT_MAX);
++    GGML_ASSERT((int64_t) down_tiles + params->nth < INT_MAX);
++
++    char * cursor = (char *) GGML_PAD((uintptr_t) params->wdata, GGML_CACHE_LINE);
++    struct siliang_ffn_team * team = (struct siliang_ffn_team *) cursor;
++    cursor += GGML_PAD(sizeof(*team), GGML_CACHE_LINE);
++    struct siliang_ffn_slot * slots = (struct siliang_ffn_slot *) cursor;
++    cursor += (size_t) n_slots*sizeof(*slots);
++    int64_t * counts = (int64_t *) cursor;
++    cursor += GGML_PAD((size_t) gate->ne[2]*sizeof(*counts), GGML_CACHE_LINE);
++    char * input_q8k = cursor;
++    cursor += GGML_PAD(ggml_row_size(GGML_TYPE_Q8_K, gate->ne[0]), GGML_CACHE_LINE);
++    char * hidden = cursor;
++    if (params->ith == 0) {
++        siliang_ffn_prepare_slots(params, dst, team, slots, counts, gate_tiles);
++        if (team->active_slots) {
++            type_traits_cpu[GGML_TYPE_Q8_K].from_float((const float *) x->data, input_q8k, gate->ne[0]);
++        }
++    }
++    ggml_barrier(params->threadpool);
++    const int active = team->active_slots;
++    const int total_gate_tiles = active*gate_tiles;
++    int preferred = 0;
++    for (;;) {
++        bool gates_pending = false;
++        int scanned = 0;
++        for (; scanned < active; ++scanned) {
++            const int s = (preferred + scanned) % active;
++            struct siliang_ffn_slot * slot = &slots[s];
++            if (atomic_load_explicit(&slot->remaining_gate_tiles, memory_order_acquire) != 0) {
++                gates_pending = true;
++                continue;
++            }
++            if (atomic_load_explicit(&slot->next_down_tile, memory_order_relaxed) >= down_tiles) {
++                continue;
++            }
++            const int tile = atomic_fetch_add_explicit(&slot->next_down_tile, 1, memory_order_relaxed);
++            if (tile < down_tiles) {
++                siliang_ffn_down_tile(dst, slot, hidden + (size_t) s*hidden_stride, tile);
++                preferred = s;
++                break;
++            }
++        }
++        if (scanned < active) {
++            continue;
++        }
++        if (!gates_pending) {
++            return;
++        }
++        if (atomic_load_explicit(&team->next_gate_tile, memory_order_relaxed) < total_gate_tiles) {
++            const int tile = atomic_fetch_add_explicit(&team->next_gate_tile, 1, memory_order_relaxed);
++            if (tile < total_gate_tiles) {
++                const int s = tile / gate_tiles;
++                siliang_ffn_gate_tile(dst, &slots[s], input_q8k, hidden + (size_t) s*hidden_stride, tile % gate_tiles);
++                preferred = s;
++                continue;
++            }
++        }
++        ggml_thread_cpu_relax();
++    }
++}
 diff --git a/ggml/src/ggml-cpu/siliangem_moe_cache.h b/ggml/src/ggml-cpu/siliangem_moe_cache.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..749c822367ec5a820c9f0c1dfd88c47400d9a0aa
+index 0000000000000000000000000000000000000000..2208e7ac8b61d822ccb8b87de1de7755c4f77393
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/siliangem_moe_cache.h
-@@ -0,0 +1,2055 @@
+@@ -0,0 +1,2095 @@
 +// Siliang Engine: managed out-of-core MoE expert cache.
 +//
 +// Replaces where routed-expert bytes come from, and nothing else. llama.cpp's
@@ -2709,6 +3138,7 @@ index 0000000000000000000000000000000000000000..749c822367ec5a820c9f0c1dfd88c474
 +    uint32_t *em_pbytes;
 +
 +    uint8_t *arena;              /* nslots * expert_bytes, sector aligned */
++    size_t committed_bytes;
 +    siliangem_slot *slots;
 +    uint32_t nslots;
 +
@@ -3013,6 +3443,7 @@ index 0000000000000000000000000000000000000000..749c822367ec5a820c9f0c1dfd88c474
 +    int init_attempted;
 +    int enabled;
 +    uint32_t capacity_mib;
++    uint64_t initial_commit_bytes;
 +    int policy;
 +    int deferred_io;
 +    int verbose;
@@ -3789,9 +4220,15 @@ index 0000000000000000000000000000000000000000..749c822367ec5a820c9f0c1dfd88c474
 +
 +    /* VirtualAlloc is page aligned, which satisfies the unbuffered requirement
 +     * that the destination buffer be sector aligned. */
-+    g_siliangem.arena = (uint8_t *) VirtualAlloc(
-+        NULL, (SIZE_T) g_siliangem.nslots * g_siliangem.expert_bytes,
-+        MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
++    const SIZE_T reserved = (SIZE_T) g_siliangem.nslots * g_siliangem.expert_bytes;
++    const uint64_t prefix = siliangem_tls_state->initial_commit_bytes;
++    const int lazy = prefix && prefix < reserved;
++    g_siliangem.arena = (uint8_t *) VirtualAlloc(NULL, reserved,
++        lazy ? MEM_RESERVE : MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
++    if (lazy && g_siliangem.arena && !VirtualAlloc(g_siliangem.arena, (SIZE_T) prefix, MEM_COMMIT, PAGE_READWRITE)) {
++        VirtualFree(g_siliangem.arena, 0, MEM_RELEASE);
++        g_siliangem.arena = NULL;
++    }
 +    if (!g_siliangem.arena) {
 +        fprintf(stderr, "siliangem: cannot commit %llu MiB - using mmap\n",
 +                (unsigned long long) budget);
@@ -3799,6 +4236,8 @@ index 0000000000000000000000000000000000000000..749c822367ec5a820c9f0c1dfd88c474
 +        return;
 +    }
 +
++    g_siliangem.committed_bytes = lazy ? (size_t) prefix : reserved;
++    if (lazy) fprintf(stderr, "siliangem[lazy]: reserved=%zu initial=%zu bytes\n", reserved, g_siliangem.committed_bytes);
 +    g_siliangem.mask = 1;
 +    while (g_siliangem.mask < g_siliangem.nslots * 2u) g_siliangem.mask <<= 1;
 +    g_siliangem.mask -= 1;
@@ -4251,6 +4690,27 @@ index 0000000000000000000000000000000000000000..749c822367ec5a820c9f0c1dfd88c474
 +    return candidate;
 +}
 +
++/* Only the cache writer grows the prefix, before publishing a new key. Keep
++ * the base address and all registered CUDA ranges fixed for the arena lifetime. */
++static int siliangem_commit_slot(uint32_t slot) {
++    if (slot >= g_siliangem.nslots) return 0;
++    const size_t required = ((size_t) slot + 1) * g_siliangem.expert_bytes;
++    const size_t old = g_siliangem.committed_bytes;
++    if (required <= old) return 1;
++    const size_t capacity = (size_t) g_siliangem.nslots * g_siliangem.expert_bytes;
++    const size_t chunk = (size_t) 64 << 20;
++    const size_t extra = (chunk - required % chunk) % chunk;
++    const size_t end = extra > capacity - required ? capacity : required + extra;
++    if (!VirtualAlloc(g_siliangem.arena + old, end - old, MEM_COMMIT, PAGE_READWRITE)) {
++        fprintf(stderr, "siliangem[lazy]: commit failed slot=%u from=%zu to=%zu winerr=%lu\n",
++                slot, old, end, (unsigned long) GetLastError());
++        return 0;
++    }
++    g_siliangem.committed_bytes = end;
++    if (g_siliangem.mem_report) fprintf(stderr, "siliangem[lazy]: committed=%zu bytes\n", end);
++    return 1;
++}
++
 +/* Ensure every expert selected this call is resident. Misses are issued as one
 + * batch of overlapped unbuffered reads, so they queue on the device together
 + * rather than serializing. Called on ith == 0 before the barrier. */
@@ -4289,6 +4749,7 @@ index 0000000000000000000000000000000000000000..749c822367ec5a820c9f0c1dfd88c474
 +    uint32_t   slot_of[SILIANGEM_MAX_BATCH];
 +    uint32_t   transient_of[SILIANGEM_MAX_BATCH];
 +    int        nmiss = 0;
++    int        commit_ok = 1;
 +
 +    for (int a = 0; a < n_as && nmiss < SILIANGEM_MAX_BATCH; a++) {
 +        if (counts[a] == 0) continue;
@@ -4318,6 +4779,10 @@ index 0000000000000000000000000000000000000000..749c822367ec5a820c9f0c1dfd88c474
 +            g_siliangem.transient_keys[transient_index] = key;
 +            fetch_destination = g_siliangem.transient_arena + (size_t) transient_index * g_siliangem.expert_bytes;
 +        } else {
++            if (!siliangem_commit_slot(s)) {
++                commit_ok = 0;
++                break; // retire all earlier overlapped reads before returning
++            }
 +            int was_occupied = (g_siliangem.slots[s].key != SILIANGEM_EMPTY);
 +            g_siliangem.slots[s].key   = key;
 +            g_siliangem.slots[s].stamp = ++g_siliangem.clock;
@@ -4393,7 +4858,7 @@ index 0000000000000000000000000000000000000000..749c822367ec5a820c9f0c1dfd88c474
 +        g_siliangem.wait_ns += (uint64_t)(siliangem_now_ns() - t_start);
 +    }
 +    siliangem_maybe_report();
-+    return 1;
++    return commit_ok;
 +}
 +
 +/* ---- deferred-wait path --------------------------------------------------
@@ -4487,6 +4952,10 @@ index 0000000000000000000000000000000000000000..749c822367ec5a820c9f0c1dfd88c474
 +            g_siliangem.transient_keys[transient_index] = key;
 +            fetch_destination = g_siliangem.transient_arena + (size_t) transient_index * g_siliangem.expert_bytes;
 +        } else {
++            if (!siliangem_commit_slot(s)) {
++                siliangem_wait();
++                return 0;
++            }
 +            int was_occupied = (g_siliangem.slots[s].key != SILIANGEM_EMPTY);
 +            g_siliangem.slots[s].key = key;
 +            g_siliangem.slots[s].stamp = ++g_siliangem.clock;
@@ -4655,7 +5124,7 @@ index 0000000000000000000000000000000000000000..749c822367ec5a820c9f0c1dfd88c474
 +
 +#endif /* _WIN32 */
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index e76ff3128fddd7bf248e16b8469d27c2f441b8e1..a27e493276bc405253355a748f41fdec9890c914 100644
+index e76ff3128fddd7bf248e16b8469d27c2f441b8e1..a93561131bb15bdfed5d354020018d09304669e9 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -81,11 +81,13 @@
@@ -5548,7 +6017,29 @@ index e76ff3128fddd7bf248e16b8469d27c2f441b8e1..a27e493276bc405253355a748f41fdec
                                 (integrated && ggml_backend_buft_is_cuda_host(node->src[j]->buffer->buft)));
                      }
                  }
-@@ -5778,6 +6571,72 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -5761,7 +6554,21 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+     GGML_UNUSED(reg);
+ }
+ 
++bool ggml_backend_cuda_siliang_mmvq_skip_supported(ggml_backend_t backend, enum ggml_type type) {
++    if (!backend || !ggml_backend_is_cuda(backend) ||
++        (type != GGML_TYPE_IQ2_XS && type != GGML_TYPE_IQ4_NL)) {
++        return false;
++    }
++    const auto * ctx = static_cast<ggml_backend_cuda_context *>(backend->context);
++    const int cc = ggml_cuda_info().devices[ctx->device].cc;
++    return GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_TURING &&
++        get_mmvq_mmid_max_batch(type, cc) >= 1;
++}
++
+ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
++    if (strcmp(name, "ggml_backend_cuda_siliang_mmvq_skip_supported") == 0) {
++        return (void *)ggml_backend_cuda_siliang_mmvq_skip_supported;
++    }
+     GGML_UNUSED(reg);
+     if (strcmp(name, "ggml_backend_comm_init") == 0) {
+         return (void *)ggml_backend_cuda_comm_init;
+@@ -5778,6 +6585,72 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_unregister_host_buffer") == 0) {
          return (void *)ggml_backend_cuda_unregister_host_buffer;
      }
@@ -5621,6 +6112,26 @@ index e76ff3128fddd7bf248e16b8469d27c2f441b8e1..a27e493276bc405253355a748f41fdec
      if (strcmp(name, "ggml_backend_get_features") == 0) {
          return (void *)ggml_backend_cuda_get_features;
      }
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index a85155360a7ba48014bf8a450fc3a35bafd2aa1d..2e2c1027e913718570c892bcb0a472476dce7521 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -632,6 +632,15 @@ static __global__ void mul_mat_vec_q(
+     uint32_t sample_dst;
+ 
+     ggml_cuda_pdl_sync();
++    if constexpr (ncols_dst == 1) {
++        if (ids && ids[channel_dst] < 0) {
++            if (threadIdx.y == 0 && threadIdx.x < rows_per_cuda_block &&
++                uint32_t(row0 + threadIdx.x) < stride_channel_dst) {
++                dst_ptr[blockIdx.z * stride_sample_dst + channel_dst * stride_channel_dst + row0 + threadIdx.x] = 0.0f;
++            }
++            return;
++        }
++    }
+     channel_x  = ncols_dst == 1 && ids ? ids[channel_dst]                     : fastdiv(channel_dst, channel_ratio);
+     channel_y  = ncols_dst == 1 && ids ? fastmodulo(channel_dst, nchannels_y) : channel_dst;
+     sample_dst = blockIdx.z;
 diff --git a/ggml/src/ggml-cuda/top-k.cu b/ggml/src/ggml-cuda/top-k.cu
 index c7a0c831788df8547ffd86c8a68e6d53aff61130..af47a8172298ca3f0e9746b06b9dd42776d93201 100644
 --- a/ggml/src/ggml-cuda/top-k.cu
@@ -5846,11 +6357,114 @@ index c7a0c831788df8547ffd86c8a68e6d53aff61130..af47a8172298ca3f0e9746b06b9dd427
      const int    ncols_pad      = next_power_of_2(ncols);
      const size_t shared_mem     = ncols_pad * sizeof(int);
      const size_t max_shared_mem = ggml_cuda_info().devices[ggml_cuda_get_device()].smpb;
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index cdc10a75970fe753ea50552158129d411b39d478..263b05ee728a7da74ace23c455dac8ec75c5893b 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -1099,9 +1099,10 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
+     "OPT_STEP_SGD",
+ 
+     "GLU",
++    "SILIANG_MOE_FFN",
+ };
+ 
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
++static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+ 
+ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "none",
+@@ -1214,9 +1215,10 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "sgd(x)",
+ 
+     "glu(x)",
++    "siliang_moe_ffn(g,u,d,x,ids)",
+ };
+ 
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
++static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+ 
+ static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
+ 
+@@ -3415,6 +3417,46 @@ struct ggml_tensor * ggml_mul_mat_id(
+     return result;
+ }
+ 
++static bool ggml_siliang_ffn_bank(const struct ggml_tensor * w, enum ggml_type type) {
++    if (!w || w->type != type || w->ne[0] <= 0 || w->ne[0] > INT_MAX ||
++            w->ne[1] <= 0 || w->ne[1] > INT_MAX || w->ne[2] <= 0 || w->ne[2] > INT_MAX ||
++            w->ne[3] != 1 || w->ne[0] % ggml_blck_size(type) != 0) {
++        return false;
++    }
++    const size_t row = ggml_row_size(type, w->ne[0]);
++    return w->nb[0] == ggml_type_size(type) && w->nb[1] == row &&
++        w->nb[2] / row >= (size_t) w->ne[1];
++}
++
++bool ggml_siliang_moe_ffn_supported(
++        const struct ggml_tensor * gate, const struct ggml_tensor * up,
++        const struct ggml_tensor * down, const struct ggml_tensor * x,
++        const struct ggml_tensor * ids, bool plain_swiglu) {
++    if (!plain_swiglu || !ggml_siliang_ffn_bank(gate, GGML_TYPE_IQ2_XS) ||
++            !ggml_siliang_ffn_bank(up, GGML_TYPE_IQ2_XS) ||
++            !ggml_siliang_ffn_bank(down, GGML_TYPE_IQ4_NL) || !x || !ids) {
++        return false;
++    }
++    return ggml_are_same_shape(gate, up) && down->ne[0] == gate->ne[1] && down->ne[2] == gate->ne[2] &&
++        x->type == GGML_TYPE_F32 && ggml_is_vector(x) && x->ne[0] == gate->ne[0] && ggml_is_contiguous(x) &&
++        ids->type == GGML_TYPE_I32 && ggml_is_vector(ids) && ggml_is_contiguous(ids) &&
++        ids->ne[0] > 0 && ids->ne[0] < INT_MAX / ((gate->ne[1] + 63) / 64 + 1);
++}
++
++struct ggml_tensor * ggml_siliang_moe_ffn(
++        struct ggml_context * ctx, struct ggml_tensor * gate, struct ggml_tensor * up,
++        struct ggml_tensor * down, struct ggml_tensor * x, struct ggml_tensor * ids) {
++    GGML_ASSERT(ggml_siliang_moe_ffn_supported(gate, up, down, x, ids, true));
++    struct ggml_tensor * result = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, down->ne[1], ids->ne[0]);
++    result->op = GGML_OP_SILIANG_MOE_FFN;
++    result->src[0] = gate;
++    result->src[1] = up;
++    result->src[2] = down;
++    result->src[3] = x;
++    result->src[4] = ids;
++    return result;
++}
++
+ // ggml_out_prod
+ 
+ static inline bool ggml_can_out_prod(const struct ggml_tensor * t0, const struct ggml_tensor * t1) {
+diff --git a/gguf-py/gguf/gguf_reader.py b/gguf-py/gguf/gguf_reader.py
+index bf3e083800b01c822989c096f0d875dc750ab022..d392ca6780259293f18861154b7496b279038b28 100644
+--- a/gguf-py/gguf/gguf_reader.py
++++ b/gguf-py/gguf/gguf_reader.py
+@@ -258,6 +258,8 @@ class GGUFReader:
+             offs += int(alen.nbytes)
+             aparts: list[npt.NDArray[Any]] = [raw_itype, alen]
+             data_idxs: list[int] = []
++            if int(alen[0]) == 0:
++                types.append(GGUFValueType(raw_itype[0]))
+             # FIXME: Handle multi-dimensional arrays properly instead of flattening
+             for idx in range(alen[0]):
+                 curr_size, curr_parts, curr_idxs, curr_types = self._get_field_parts(offs, raw_itype[0])
+diff --git a/gguf-py/gguf/gguf_writer.py b/gguf-py/gguf/gguf_writer.py
+index cf7b367e520ee3af1f3b056c262de93b66318e50..cf4ec2eff46b0f647e066a5760f5e32918011e63 100644
+--- a/gguf-py/gguf/gguf_writer.py
++++ b/gguf-py/gguf/gguf_writer.py
+@@ -1620,8 +1620,8 @@ class GGUFWriter:
+             if not isinstance(val, Sequence):
+                 raise ValueError("Invalid GGUF metadata array, expecting sequence")
+ 
+-            if len(val) == 0:
+-                raise ValueError("Invalid GGUF metadata array. Empty array")
++            if len(val) == 0 and sub_type is None:
++                raise ValueError("Invalid GGUF metadata array. Empty array requires an explicit element type")
+ 
+             if sub_type is not None:
+                 ltype = sub_type
 diff --git a/include/llama.h b/include/llama.h
-index 1805ed0559f92a818dfe951b012608ee2be3115c..601fcd1eac17ce398073a00cc83ff856dd6f17dd 100644
+index 1805ed0559f92a818dfe951b012608ee2be3115c..5b63092b3bb999f68e1b63fd5488fa2207af04ab 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -62,6 +62,156 @@ extern "C" {
+@@ -62,6 +62,169 @@ extern "C" {
      struct llama_model;
      struct llama_context;
      struct llama_sampler;
@@ -5923,6 +6537,19 @@ index 1805ed0559f92a818dfe951b012608ee2be3115c..601fcd1eac17ce398073a00cc83ff856
 +        // layer before the next layer starts, so each layer's routed experts are loaded once per prompt
 +        // instead of once per ubatch. The residual stream of the whole prompt is kept in host memory.
 +        bool prefill_layer_major;
++        // Keep CPU cache copies after ordinary decode K promotion. Normal L2 eviction still applies.
++        bool decode_l2_retain;
++        // Skip CUDA expert rows assigned to CPU during hybrid decode.
++        bool hybrid_gpu_skip_cpu;
++        // Run prefill experts on the CPU, then freeze K after the configured warmup.
++        bool hybrid_activation_only;
++        // After K freezes, allow one pinned L2 miss per route through R.
++        bool hybrid_stream_miss;
++        // Windows host cache: reserve the whole L2 and commit the unpinned tail as used.
++        bool l2_lazy;
++        // Percentage of pinned misses assigned to CPU during a pinned-only warmup route.
++        uint32_t hybrid_pinned_cpu_pct;
++        uint32_t hybrid_activation_warmup;
 +    };
 +
 +    // Slot-mapper output for a decode route slot that runs on CPU (hybrid decode).
@@ -6007,7 +6634,7 @@ index 1805ed0559f92a818dfe951b012608ee2be3115c..601fcd1eac17ce398073a00cc83ff856
  
      typedef struct llama_memory_i * llama_memory_t;
  
-@@ -422,6 +572,10 @@ extern "C" {
+@@ -422,6 +585,10 @@ extern "C" {
          // a source/target/parent context
          // can be utilized in various ways, for example by sharing results or llama_memory between 2 contexts
          struct llama_context * ctx_other;
@@ -6018,7 +6645,7 @@ index 1805ed0559f92a818dfe951b012608ee2be3115c..601fcd1eac17ce398073a00cc83ff856
      };
  
      struct llama_model_tensor_override {
-@@ -590,6 +744,89 @@ extern "C" {
+@@ -590,6 +757,89 @@ extern "C" {
      LLAMA_API           llama_memory_t   llama_get_memory  (const struct llama_context * ctx);
      LLAMA_API  enum llama_pooling_type   llama_pooling_type(const struct llama_context * ctx); // TODO: rename to llama_get_pooling_type
  
@@ -6123,6 +6750,35 @@ index afdaddc79de81bc03dadee2707e67d2af4b814c0..4ff52fe171c6f3f525997cb3156d0957
      unicode-data.cpp
      unicode.cpp
  )
+diff --git a/src/identity-order.h b/src/identity-order.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..efdaf4285c6cf02acab2bd550dec5c6571ebe628
+--- /dev/null
++++ b/src/identity-order.h
+@@ -0,0 +1,23 @@
++#pragma once
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <vector>
++namespace siliang_identity_order {
++inline uint64_t key_hash(uint64_t key) {
++    key += UINT64_C(0x9e3779b97f4a7c15);
++    key = (key ^ (key >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
++    key = (key ^ (key >> 27)) * UINT64_C(0x94d049bb133111eb);
++    return key ^ (key >> 31);
++}
++inline std::vector<size_t> order(const std::vector<int64_t> & keys) {
++    std::vector<size_t> result(keys.size());
++    for (size_t index = 0; index < keys.size(); ++index) result[index] = index;
++    std::sort(result.begin(), result.end(), [&](size_t a, size_t b) {
++        const uint64_t ah = key_hash(static_cast<uint64_t>(keys[a]));
++        const uint64_t bh = key_hash(static_cast<uint64_t>(keys[b]));
++        return ah < bh || (ah == bh && keys[a] < keys[b]);
++    });
++    return result;
++}
++}
 diff --git a/src/llama-batch.cpp b/src/llama-batch.cpp
 index 89a1f3f37c7b3cce944e4114aa3bbae89f42f109..0dd4fec52bcc881db5c6e878ced208b1054fe814 100644
 --- a/src/llama-batch.cpp
@@ -6165,7 +6821,7 @@ index 201d48cce18dd56786162fde75987fd0989b69fd..e8eac6aafe48153048fdaf25c3bc92e0
  };
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c89a94e16 100644
+index 8675f6087336069c43dffff0435002bb4358c6f5..fcc2e427a57b31597d1c0dd3de3d4c40f2698a05 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,22 +1,30 @@
@@ -6199,7 +6855,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
  #include <stdexcept>
  #include <string>
  #include <unordered_map>
-@@ -97,6 +105,95 @@ llama_context::llama_context(
+@@ -97,6 +105,119 @@ llama_context::llama_context(
  
      const auto & hparams = model.hparams;
  
@@ -6220,6 +6876,29 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
 +    }
 +    if (expert_cache.prefill && (!expert_cache.enabled || expert_cache.l1_k == 0)) {
 +        throw std::runtime_error("Siliang expert-cache prefill requires an enabled L1 K arena");
++    }
++    if (expert_cache.decode_l2_retain &&
++        (!expert_cache.enabled || expert_cache.l1_k == 0 || expert_cache.l2_bytes == 0 || expert_cache.demote_k_hot)) {
++        throw std::runtime_error("Siliang decode L2 retention requires enabled L1 K and L2, and no K demotion");
++    }
++    if (expert_cache.l2_lazy && (!expert_cache.l2_pinned_bytes || !expert_cache.l2_bytes)) {
++        throw std::runtime_error("lazy L2 needs an L2 cache with a pinned prefix");
++    }
++    if (expert_cache.hybrid_pinned_cpu_pct > 100 || (expert_cache.hybrid_pinned_cpu_pct &&
++            (!expert_cache.hybrid_activation_only || !expert_cache.l2_pinned_bytes))) {
++        throw std::runtime_error("pinned CPU percentage requires activation-only, pinned L2 and a percentage up to 100");
++    }
++    if (expert_cache.hybrid_stream_miss && (!expert_cache.hybrid_activation_only ||
++            !expert_cache.decode_l2_retain || !expert_cache.l2_pinned_bytes)) {
++        throw std::runtime_error("streaming a miss requires activation-only, decode L2 retention and pinned L2");
++    }
++    if ((expert_cache.hybrid_activation_only && (!expert_cache.hybrid || !expert_cache.hybrid_gpu_skip_cpu || expert_cache.demote_k_hot)) ||
++        (expert_cache.hybrid_activation_warmup && !expert_cache.hybrid_activation_only)) {
++        throw std::runtime_error("activation-only decode requires hybrid, GPU CPU-row skipping and no K demotion");
++    }
++    if (expert_cache.hybrid_gpu_skip_cpu &&
++        (!expert_cache.enabled || !expert_cache.hybrid || expert_cache.l1_k == 0 || expert_cache.l2_bytes == 0)) {
++        throw std::runtime_error("Siliang GPU CPU-row skipping requires enabled hybrid K and L2");
 +    }
 +    if (expert_cache.enabled) {
 +        const uint32_t top_k = hparams.n_expert_used_max();
@@ -6286,16 +6965,17 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
 +            throw std::runtime_error(
 +                    "Siliang decode K requires bounded prefill, a value above L1 K, and no K demotion");
 +        }
-+        LLAMA_LOG_INFO("%s: Siliang expert cache enabled: L2=%" PRIu64 " MiB K=%u R=%u P=%u roll=%d prefill=%d\n",
++        LLAMA_LOG_INFO("%s: Siliang expert cache enabled: L2=%" PRIu64 " MiB K=%u R=%u P=%u roll=%d prefill=%d decode_l2_retain=%d warmup=%u\n",
 +                __func__, expert_cache.l2_bytes / (1024 * 1024), expert_cache.l1_k,
 +                expert_cache.exchange_r, expert_cache.elevator_p, static_cast<int>(expert_cache.roll),
-+                expert_cache.prefill ? 1 : 0);
++                expert_cache.prefill ? 1 : 0, expert_cache.decode_l2_retain ? 1 : 0,
++                expert_cache.hybrid_activation_warmup);
 +    }
 +
      cparams.n_seq_max = std::max(1u, params.n_seq_max);
      if (cparams.n_seq_max > LLAMA_MAX_SEQ) {
          throw std::runtime_error("n_seq_max must be <= " + std::to_string(LLAMA_MAX_SEQ));
-@@ -141,6 +238,14 @@ llama_context::llama_context(
+@@ -141,6 +262,14 @@ llama_context::llama_context(
      cparams.cb_eval           = params.cb_eval;
      cparams.cb_eval_user_data = params.cb_eval_user_data;
  
@@ -6310,7 +6990,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
      cparams.ctx_other = nullptr;
  
      // TODO: more generic
-@@ -357,6 +462,57 @@ llama_context::llama_context(
+@@ -357,6 +486,58 @@ llama_context::llama_context(
          }
          backends.emplace_back(backend_cpu);
  
@@ -6324,6 +7004,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
 +            config.struct_size = sizeof(config);
 +            config.enabled = 1;
 +            config.capacity_mib = static_cast<uint32_t>(cparams.expert_cache.l2_bytes / (1024 * 1024));
++            config.initial_commit_bytes = cparams.expert_cache.l2_lazy ? cparams.expert_cache.l2_pinned_bytes : 0;
 +            switch (cparams.expert_cache.l2_policy) {
 +                case LLAMA_SILIANG_EXPERT_CACHE_POLICY_LRU:
 +                    config.policy = GGML_SILIANGEM_CACHE_POLICY_LRU;
@@ -6368,7 +7049,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
          // create a list of the set_n_threads functions in the backends
          for (auto & backend : backends) {
              ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
-@@ -422,6 +578,10 @@ llama_context::llama_context(
+@@ -422,6 +603,10 @@ llama_context::llama_context(
              backend_buf_exp_size.push_back(0);
          }
  
@@ -6379,7 +7060,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
          LLAMA_LOG_DEBUG("%s: backend_ptrs.size() = %zu\n", __func__, backend_ptrs.size());
  
          // TODO: move these checks to ggml_backend_sched
-@@ -728,6 +888,11 @@ void llama_context::sched_reserve() {
+@@ -728,6 +913,11 @@ void llama_context::sched_reserve() {
          }
      }
  
@@ -6391,7 +7072,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
      for (size_t i = 0; i < backend_ptrs.size(); ++i) {
          ggml_backend_t             backend = backend_ptrs[i];
          ggml_backend_buffer_type_t buft    = backend_buft[i];
-@@ -762,6 +927,12 @@ void llama_context::sched_reserve() {
+@@ -762,6 +952,12 @@ void llama_context::sched_reserve() {
  
      LLAMA_LOG_INFO("%s: reserve took %.2f ms, sched copies = %d\n",
              __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
@@ -6404,7 +7085,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
  }
  
  void llama_context::synchronize() {
-@@ -912,6 +1083,666 @@ float * llama_context::get_logits() {
+@@ -912,6 +1108,672 @@ float * llama_context::get_logits() {
      return logits.data;
  }
  
@@ -6885,6 +7566,9 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
 +    state.prefill_enabled = cparams.expert_cache.prefill;
 +    state.prefill_ubatch_cap = cparams.expert_cache.prefill ? cparams.n_ubatch : 1;
 +    state.hybrid_decode = cparams.expert_cache.hybrid;
++    state.hybrid_gpu_skip_cpu = cparams.expert_cache.hybrid_gpu_skip_cpu;
++    state.hybrid_activation_only = cparams.expert_cache.hybrid_activation_only;
++    state.hybrid_gpu_skip_logged.store(false, std::memory_order_relaxed);
 +    state.mapper = mapper;
 +    state.failure_query = failure_query;
 +    state.compute_wait_hook = nullptr;
@@ -6978,6 +7662,9 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
 +    state.top_k = 0;
 +    state.prefill_ubatch_cap = 1;
 +    state.prefill_enabled = false;
++    state.hybrid_gpu_skip_cpu = false;
++    state.hybrid_activation_only = false;
++    state.hybrid_gpu_skip_logged.store(false, std::memory_order_relaxed);
 +    state.mapper = nullptr;
 +    state.failure_query = nullptr;
 +    state.compute_wait_hook = nullptr;
@@ -7071,7 +7758,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
  int64_t llama_context::output_resolve_row(int32_t i) const {
      int64_t j = -1;
  
-@@ -1388,6 +2219,68 @@ bool llama_context::set_adapter_cvec(
+@@ -1388,6 +2250,68 @@ bool llama_context::set_adapter_cvec(
      return res;
  }
  
@@ -7140,7 +7827,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
  llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
      if (mctx && !mctx->apply()) {
          LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
-@@ -1395,11 +2288,26 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1395,11 +2319,26 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          return nullptr;
      }
  
@@ -7167,7 +7854,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
      const auto gparams = graph_params(res, ubatch, mctx, gtype);
  
      if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams)) {
-@@ -1446,12 +2354,12 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1446,12 +2385,12 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          //const auto t_start_us = ggml_time_us();
  
          // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated
@@ -7182,7 +7869,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
      if (status != GGML_STATUS_SUCCESS) {
          LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
          ret = status;
-@@ -1463,6 +2371,167 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1463,6 +2402,167 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
      return res;
  }
  
@@ -7350,7 +8037,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
  int llama_context::encode(const llama_batch_ext & batch_inp) {
      if (batch_inp.tokens.empty()) {
          LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
-@@ -1803,7 +2872,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -1803,7 +2903,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      llama_memory_context_ptr mctx;
  
      while (true) {
@@ -7368,7 +8055,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
          if (!mctx) {
              return -2;
          }
-@@ -1859,9 +2938,54 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -1859,9 +2969,54 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      int64_t n_outputs_prev = 0;
      int64_t n_tokens_prev  = 0;
  
@@ -7423,7 +8110,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
          // count the outputs in this ubatch
          {
              int32_t n_outputs_new = 0;
-@@ -2032,10 +3156,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2032,10 +3187,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
              copy_tensor_async_rows(res->t_candidates,     sampling.candidates, stride, n_outputs_prev, sched.get(), &sampling.candidates_count);
          }
  
@@ -7460,7 +8147,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
      // set to total number of outputs in the batch, for use in llama_get_logits_ith
      n_outputs = n_outputs_all;
  
-@@ -2582,9 +3732,28 @@ ggml_status llama_context::graph_compute(
+@@ -2582,9 +3763,28 @@ ggml_status llama_context::graph_compute(
          set_n_threads_fn.second(set_n_threads_fn.first, n_threads);
      }
  
@@ -7489,7 +8176,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
      }
  
      // fprintf(stderr, "splits: %d\n", ggml_backend_sched_get_n_splits(sched));
-@@ -3138,6 +4307,13 @@ size_t llama_context::state_set_data(const uint8_t * src, size_t size) {
+@@ -3138,6 +4338,13 @@ size_t llama_context::state_set_data(const uint8_t * src, size_t size) {
  
  static constexpr uint32_t io_magic = 0xaf143cd8;
  
@@ -7503,7 +8190,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
  size_t llama_context::state_seq_get_size(llama_seq_id seq_id, llama_state_seq_flags flags) {
      llama_io_write_dummy io(flags & LLAMA_STATE_SEQ_FLAGS_ON_DEVICE);
      try {
-@@ -3693,6 +4869,119 @@ void llama_context::opt_epoch(
+@@ -3693,6 +4900,119 @@ void llama_context::opt_epoch(
  // interface implementation
  //
  
@@ -7623,7 +8310,7 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
  llama_context_params llama_context_default_params() {
      llama_context_params result = {
          /*.n_ctx                       =*/ 512,
-@@ -3732,6 +5021,35 @@ llama_context_params llama_context_default_params() {
+@@ -3732,6 +5052,42 @@ llama_context_params llama_context_default_params() {
          /*.sampler                     =*/ nullptr,
          /*.n_sampler                   =*/ 0,
          /*.ctx_other                   =*/ nullptr,
@@ -7655,11 +8342,18 @@ index 8675f6087336069c43dffff0435002bb4358c6f5..00c648eaec5c27aecadbdef7c0c1528c
 +            /*.prefill_l2_retain      =*/ false,
 +            /*.l1_k_decode            =*/ 0,
 +            /*.prefill_layer_major    =*/ false,
++            /*.decode_l2_retain       =*/ false,
++            /*.hybrid_gpu_skip_cpu    =*/ false,
++            /*.hybrid_activation_only =*/ false,
++            /*.hybrid_stream_miss =*/ false,
++            /*.l2_lazy =*/ false,
++            /*.hybrid_pinned_cpu_pct  =*/ 0,
++            /*.hybrid_activation_warmup =*/ 0,
 +        },
      };
  
      return result;
-@@ -4076,6 +5394,15 @@ int32_t llama_set_adapters_lora(
+@@ -4076,6 +5432,15 @@ int32_t llama_set_adapters_lora(
          GGML_ASSERT(n_adapters == 0 && "invalid llama_set_adapters_lora call");
      }
  
@@ -7803,10 +8497,10 @@ index b403b099b76fefea6f3d8a4959bb12287b633876..b73d7a7865154cd622f8ad956292f5fe
  
      // host buffer for the model output (logits and embeddings)
 diff --git a/src/llama-cparams.h b/src/llama-cparams.h
-index b592de18c79470243ece446cb7db1ca00b0b803b..4dffdc345d10d6cba198831cf040b40191a898fe 100644
+index b592de18c79470243ece446cb7db1ca00b0b803b..a77463e239e630fa3622de07b158d7c4f60d6a26 100644
 --- a/src/llama-cparams.h
 +++ b/src/llama-cparams.h
-@@ -2,11 +2,65 @@
+@@ -2,11 +2,68 @@
  
  #include "llama.h"
  
@@ -7854,6 +8548,9 @@ index b592de18c79470243ece446cb7db1ca00b0b803b..4dffdc345d10d6cba198831cf040b401
 +    bool prefill_enabled = false;
 +    // decode routes may carry LLAMA_SILIANG_MOE_ARENA_CPU_ROUTE; the graph splits them to CPU
 +    bool hybrid_decode = false;
++    bool hybrid_gpu_skip_cpu = false;
++    bool hybrid_activation_only = false;
++    std::atomic<bool> hybrid_gpu_skip_logged {false};
 +    llama_siliang_moe_arena_slot_mapper mapper = nullptr;
 +    llama_siliang_moe_arena_failure_query failure_query = nullptr;
 +    llama_siliang_moe_arena_compute_wait_hook compute_wait_hook = nullptr;
@@ -7872,7 +8569,7 @@ index b592de18c79470243ece446cb7db1ca00b0b803b..4dffdc345d10d6cba198831cf040b401
  struct llama_cparams {
      uint32_t n_ctx;           // context size used during inference
      uint32_t n_ctx_seq;       // context for a single sequence
-@@ -63,5 +117,21 @@ struct llama_cparams {
+@@ -63,5 +120,21 @@ struct llama_cparams {
      ggml_backend_sched_eval_callback cb_eval;
      void * cb_eval_user_data;
  
@@ -7895,7 +8592,7 @@ index b592de18c79470243ece446cb7db1ca00b0b803b..4dffdc345d10d6cba198831cf040b401
      llama_context * ctx_other;
  };
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e154c9eb5 100644
+index 0b3bab612375b27b357971287857826dcc8b66e8..321fc81e783d904dc271351763dde63ec87928ce 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -1,5 +1,7 @@
@@ -7906,7 +8603,15 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
  #include "llama-impl.h"
  #include "llama-model.h"
  #include "llama-batch.h"
-@@ -114,6 +116,17 @@ void llm_graph_input_embd_h::set_input(const llama_ubatch * ubatch) {
+@@ -17,6 +19,7 @@
+ #include "llama-memory-recurrent.h"
+ 
+ #include <cassert>
++#include <cinttypes>
+ #include <cmath>
+ #include <cstring>
+ #include <numeric>
+@@ -114,6 +117,17 @@ void llm_graph_input_embd_h::set_input(const llama_ubatch * ubatch) {
      }
  }
  
@@ -7924,7 +8629,7 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
  bool llm_graph_input_embd_h::can_reuse(const llm_graph_params & params) {
      bool res = true;
  
-@@ -231,6 +244,337 @@ bool llm_graph_input_out_ids::can_reuse(const llm_graph_params & params) {
+@@ -231,6 +245,349 @@ bool llm_graph_input_out_ids::can_reuse(const llm_graph_params & params) {
      return res;
  }
  
@@ -8124,13 +8829,25 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
 +        for (int64_t index = 0; index < width && anchor < 0; ++index) {
 +            anchor = row[index] >= 0 ? row[index] : -1;
 +        }
-+        if (anchor < 0) {
++        if (anchor < 0 && !state->hybrid_gpu_skip_cpu) {
 +            state->failure_code.store(-4305, std::memory_order_release);
 +            std::memset(dst->data, 0, ggml_nbytes(dst));
 +            return;
 +        }
++        uint32_t skipped = 0;
 +        for (int64_t index = 0; index < width; ++index) {
-+            slots[token * width + index] = row[index] >= 0 ? row[index] : anchor;
++            if (row[index] >= 0) {
++                slots[token * width + index] = row[index];
++            } else if (state->hybrid_gpu_skip_cpu) {
++                slots[token * width + index] = -1;
++                ++skipped;
++            } else {
++                slots[token * width + index] = anchor;
++            }
++        }
++        if (skipped && !state->hybrid_gpu_skip_logged.load(std::memory_order_relaxed) &&
++            !state->hybrid_gpu_skip_logged.exchange(true, std::memory_order_relaxed)) {
++            LLAMA_LOG_INFO("siliang_moe_arena: GPU CPU-row skip serving=1 skipped=%u width=%" PRId64 "\n", skipped, width);
 +        }
 +    }
 +}
@@ -8262,7 +8979,7 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
  void llm_graph_input_mean::set_input(const llama_ubatch * ubatch) {
      if (cparams.embeddings   &&
         (cparams.pooling_type == LLAMA_POOLING_TYPE_MEAN ||
-@@ -1087,22 +1431,26 @@ void llm_graph_input_attn_cross::set_input(const llama_ubatch * ubatch) {
+@@ -1087,22 +1444,26 @@ void llm_graph_input_attn_cross::set_input(const llama_ubatch * ubatch) {
  }
  
  void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
@@ -8298,7 +9015,7 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
          GGML_ASSERT(ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
          int32_t * data = (int32_t *) inp_rs->s_copy->data;
  
-@@ -1320,6 +1668,7 @@ int64_t llm_graph_result::get_max_nodes() const {
+@@ -1320,6 +1681,7 @@ int64_t llm_graph_result::get_max_nodes() const {
  }
  
  void llm_graph_result::reset() {
@@ -8306,7 +9023,7 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
      t_inp_tokens  = nullptr;
      t_inp_embd    = nullptr;
      t_logits      = nullptr;
-@@ -2160,6 +2509,75 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2160,6 +2522,76 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          cb(weights, "ffn_moe_weights_scaled", il);
      }
  
@@ -8321,7 +9038,8 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
 +    const bool moe_arena_phase_supported = n_tokens == 1 ||
 +        (cparams.siliang_moe_arena_enabled && moe_arena && moe_arena->prefill_enabled &&
 +         n_tokens > 1 && n_tokens <= static_cast<int64_t>(moe_arena->prefill_ubatch_cap));
-+    const bool moe_arena_managed = moe_arena_phase_supported && cparams.siliang_moe_arena_enabled &&
++    const bool activation_cpu_prefill = moe_arena && moe_arena->hybrid_activation_only && ubatch.n_tokens > 1;
++    const bool moe_arena_managed = !activation_cpu_prefill && moe_arena_phase_supported && cparams.siliang_moe_arena_enabled &&
 +        moe_arena && il >= 0 && static_cast<size_t>(il) < moe_arena->managed_layers.size() &&
 +        moe_arena->managed_layers[il] != 0;
 +    if (moe_arena_managed) {
@@ -8382,20 +9100,12 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
      //call early so that topk-moe can be used
      ggml_build_forward_expand(gf, weights);
  
-@@ -2172,158 +2590,236 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2172,158 +2604,239 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          cb(cur, "ffn_moe_weighted", il);
      }
  
 -    ggml_tensor * up = nullptr;
 -    ggml_tensor * experts = nullptr;
--
--    if (gate_up_exps) {
--        // merged gate_up path: one mul_mat_id, then split into gate and up views
--        ggml_tensor * gate_up = build_lora_mm_id(gate_up_exps, cur, selected_experts, up_exps_s); // [n_ff*2, n_expert_used, n_tokens]
--        cb(gate_up, "ffn_moe_gate_up", il);
--
--        if (up_exps_s) {
--            cb(gate_up, "ffn_moe_gate_up_scaled", il);
 +    // Siliang hybrid decode: route slots the runtime marks as CPU run from L2 on
 +    // the CPU while the rest run from the arena on GPU. Both branches produce
 +    // full [n_embd, n_expert_used, n_tokens] rows; each zeroes the other's slots.
@@ -8407,7 +9117,7 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
 +        if (weight_before_ffn || gate_exps_b || up_exps_b || down_exps_b || gate_up_exps_b ||
 +            gate_exps_s || up_exps_s || down_exps_s || !logical_dispatch_experts) {
 +            throw std::runtime_error("Siliang hybrid decode supports routed experts without biases, scales, or pre-weighting");
-         }
++        }
 +        ggml_tensor * physical_ids = dispatch_experts;
 +        dispatch_experts = ggml_map_custom1(
 +                ctx0, physical_ids, siliang_moe_arena_hybrid_gpu_slots_custom, 1, &moe_arena->map_calls_by_layer[il]);
@@ -8453,13 +9163,34 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
 +                cb(gate_up, "ffn_moe_gate_up_scaled", il);
 +            }
  
+-    if (gate_up_exps) {
+-        // merged gate_up path: one mul_mat_id, then split into gate and up views
+-        ggml_tensor * gate_up = build_lora_mm_id(gate_up_exps, cur, selected_experts, up_exps_s); // [n_ff*2, n_expert_used, n_tokens]
+-        cb(gate_up, "ffn_moe_gate_up", il);
++            if (gate_up_exps_b) {
++                gate_up = ggml_add_id(ctx0, gate_up, gate_up_exps_b, dispatch_experts);
++                cb(gate_up, "ffn_moe_gate_up_biased", il);
++            }
+ 
+-        if (up_exps_s) {
+-            cb(gate_up, "ffn_moe_gate_up_scaled", il);
+-        }
++            const int64_t n_ff = gate_up->ne[0] / 2;
++            cur = ggml_view_3d(ctx0, gate_up, n_ff, gate_up->ne[1], gate_up->ne[2], gate_up->nb[1], gate_up->nb[2], 0);
++            cb(cur, "ffn_moe_gate", il);
++            up  = ggml_view_3d(ctx0, gate_up, n_ff, gate_up->ne[1], gate_up->ne[2], gate_up->nb[1], gate_up->nb[2], n_ff * gate_up->nb[0]);
++            cb(up, "ffn_moe_up", il);
++        } else {
++            // separate gate and up path
++            up = build_lora_mm_id(up_exps, cur, dispatch_experts, up_exps_s); // [n_ff, n_expert_used, n_tokens]
++            cb(up, "ffn_moe_up", il);
+ 
 -        if (gate_up_exps_b) {
 -            gate_up = ggml_add_id(ctx0, gate_up, gate_up_exps_b, selected_experts);
 -            cb(gate_up, "ffn_moe_gate_up_biased", il);
 -        }
-+            if (gate_up_exps_b) {
-+                gate_up = ggml_add_id(ctx0, gate_up, gate_up_exps_b, dispatch_experts);
-+                cb(gate_up, "ffn_moe_gate_up_biased", il);
++            if (up_exps_s) {
++                cb(up, "ffn_moe_up_scaled", il);
 +            }
  
 -        const int64_t n_ff = gate_up->ne[0] / 2;
@@ -8471,37 +9202,13 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
 -        // separate gate and up path
 -        up = build_lora_mm_id(up_exps, cur, selected_experts, up_exps_s); // [n_ff, n_expert_used, n_tokens]
 -        cb(up, "ffn_moe_up", il);
-+            const int64_t n_ff = gate_up->ne[0] / 2;
-+            cur = ggml_view_3d(ctx0, gate_up, n_ff, gate_up->ne[1], gate_up->ne[2], gate_up->nb[1], gate_up->nb[2], 0);
-+            cb(cur, "ffn_moe_gate", il);
-+            up  = ggml_view_3d(ctx0, gate_up, n_ff, gate_up->ne[1], gate_up->ne[2], gate_up->nb[1], gate_up->nb[2], n_ff * gate_up->nb[0]);
-+            cb(up, "ffn_moe_up", il);
-+        } else {
-+            // separate gate and up path
-+            up = build_lora_mm_id(up_exps, cur, dispatch_experts, up_exps_s); // [n_ff, n_expert_used, n_tokens]
-+            cb(up, "ffn_moe_up", il);
- 
--        if (up_exps_s) {
--            cb(up, "ffn_moe_up_scaled", il);
--        }
-+            if (up_exps_s) {
-+                cb(up, "ffn_moe_up_scaled", il);
-+            }
- 
--        if (up_exps_b) {
--            up = ggml_add_id(ctx0, up, up_exps_b, selected_experts);
--            cb(up, "ffn_moe_up_biased", il);
--        }
 +            if (up_exps_b) {
 +                up = ggml_add_id(ctx0, up, up_exps_b, dispatch_experts);
 +                cb(up, "ffn_moe_up_biased", il);
 +            }
  
--        if (gate_exps) {
--            cur = build_lora_mm_id(gate_exps, cur, selected_experts, gate_exps_s); // [n_ff, n_expert_used, n_tokens]
--            cb(cur, "ffn_moe_gate", il);
--        } else {
--            cur = up;
+-        if (up_exps_s) {
+-            cb(up, "ffn_moe_up_scaled", il);
 -        }
 +            if (gate_exps) {
 +                cur = build_lora_mm_id(gate_exps, cur, dispatch_experts, gate_exps_s); // [n_ff, n_expert_used, n_tokens]
@@ -8510,42 +9217,27 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
 +                cur = up;
 +            }
  
--        if (gate_exps_s) {
--            cb(cur, "ffn_moe_gate_scaled", il);
+-        if (up_exps_b) {
+-            up = ggml_add_id(ctx0, up, up_exps_b, selected_experts);
+-            cb(up, "ffn_moe_up_biased", il);
 -        }
 +            if (gate_exps_s) {
 +                cb(cur, "ffn_moe_gate_scaled", il);
 +            }
  
--        if (gate_exps_b) {
--            cur = ggml_add_id(ctx0, cur, gate_exps_b, selected_experts);
--            cb(cur, "ffn_moe_gate_biased", il);
+-        if (gate_exps) {
+-            cur = build_lora_mm_id(gate_exps, cur, selected_experts, gate_exps_s); // [n_ff, n_expert_used, n_tokens]
+-            cb(cur, "ffn_moe_gate", il);
+-        } else {
+-            cur = up;
 +            if (gate_exps_b) {
 +                cur = ggml_add_id(ctx0, cur, gate_exps_b, dispatch_experts);
 +                cb(cur, "ffn_moe_gate_biased", il);
 +            }
          }
--    }
--
--    const bool has_gate = gate_exps || gate_up_exps;
  
--    switch (type_op) {
--        case LLM_FFN_SILU:
--            if (gate_exps) {
--                if (il >= 0) {
--                    const float limit = hparams.swiglu_clamp_exp[il];
--                    constexpr float eps = 1e-6f;
--                    if (limit > eps) {
--                        if (arch == LLM_ARCH_MAPLE || arch == LLM_ARCH_DEEPSEEK4 || (arch == LLM_ARCH_DFLASH && hparams.dsv4_hc_mult > 0) || arch == LLM_ARCH_HY_V4) {
--                            cur = ggml_swiglu_clamp(ctx0, cur, up, limit);
--                        } else {
--                            up = ggml_clamp(ctx0, up, -limit, limit);
--                            cb(up, "ffn_moe_up_clamped", il);
--                            ggml_tensor * gate_act = ggml_silu(ctx0, cur);
--                            cb(gate_act, "ffn_moe_silu", il);
--                            gate_act = ggml_clamp(ctx0, gate_act, -INFINITY, limit);
--                            cb(gate_act, "ffn_moe_silu_clamped", il);
--                            cur = ggml_mul(ctx0, gate_act, up);
+-        if (gate_exps_s) {
+-            cb(cur, "ffn_moe_gate_scaled", il);
 +        const bool has_gate = gate_exps || gate_up_exps;
 +
 +        switch (type_op) {
@@ -8568,12 +9260,112 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
 +                            }
 +                            cb(cur, "ffn_moe_swiglu_limited", il);
 +                            break;
-                         }
++                        }
++                    }
++                }
++
++                if (has_gate) {
++                    cur = ggml_swiglu_split(ctx0, cur, up);
++                    cb(cur, "ffn_moe_swiglu", il);
++                } else {
++                    cur = ggml_silu(ctx0, cur);
++                    cb(cur, "ffn_moe_silu", il);
++                } break;
++            case LLM_FFN_SITU:
++                {
++                    // situ(gate, up) = beta*tanh(gate/beta)*sigmoid(gate) * lb*tanh(up/lb)
++                    GGML_ASSERT(has_gate);
++                    const float beta = hparams.situ_beta;
++                    const float lb   = hparams.situ_linear_beta;
++
++                    ggml_tensor * act = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, cur, 1.0f/beta)), beta);
++                    act = ggml_mul(ctx0, act, ggml_sigmoid(ctx0, cur));
++                    if (lb > 0.0f) {
++                        up = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, up, 1.0f/lb)), lb);
++                    }
++                    cur = ggml_mul(ctx0, act, up);
++                    cb(cur, "ffn_moe_situ", il);
++                } break;
++            case LLM_FFN_GELU:
++                if (has_gate) {
++                    cur = ggml_geglu_split(ctx0, cur, up);
++                    cb(cur, "ffn_moe_geglu", il);
++                } else {
++                    cur = ggml_gelu(ctx0, cur);
++                    cb(cur, "ffn_moe_gelu", il);
++                } break;
++            case LLM_FFN_SWIGLU_OAI_MOE:
++                {
++                    // TODO: move to hparams?
++                    constexpr float alpha = 1.702f;
++                    constexpr float limit = 7.0f;
++                    cur = ggml_swiglu_oai(ctx0, cur, up, alpha, limit);
++                    cb(cur, "ffn_moe_swiglu_oai", il);
++                } break;
++            case LLM_FFN_RELU:
++                if (has_gate) {
++                    cur = ggml_reglu_split(ctx0, cur, up);
++                    cb(cur, "ffn_moe_reglu", il);
++                } else {
++                    cur = ggml_relu(ctx0, cur);
++                    cb(cur, "ffn_moe_relu", il);
++                } break;
++            case LLM_FFN_RELU_SQR:
++                if (has_gate) {
++                    // TODO: add support for gated squared relu
++                    GGML_ABORT("fatal error: gated squared relu not implemented");
++                } else {
++                    cur = ggml_relu(ctx0, cur);
++                    cur = ggml_sqr(ctx0, cur);
++                    cb(cur, "ffn_moe_relu_sqr", il);
++                } break;
++            default:
++                GGML_ABORT("fatal error");
+         }
+ 
+-        if (gate_exps_b) {
+-            cur = ggml_add_id(ctx0, cur, gate_exps_b, selected_experts);
+-            cb(cur, "ffn_moe_gate_biased", il);
++        experts = build_lora_mm_id(down_exps, cur, dispatch_experts, down_exps_s); // [n_embd, n_expert_used, n_tokens]
++        if (arch == LLM_ARCH_MISTRAL4) {
++            // src1 can exceed F16 range
++            ggml_prec_set_src(experts, GGML_PREC_F32, 1);
+         }
+-    }
++        cb(experts, "ffn_moe_down", il);
+ 
+-    const bool has_gate = gate_exps || gate_up_exps;
++        if (down_exps_s) {
++            cb(experts, "ffn_moe_down_scaled", il);
++        }
+ 
+-    switch (type_op) {
+-        case LLM_FFN_SILU:
+-            if (gate_exps) {
+-                if (il >= 0) {
+-                    const float limit = hparams.swiglu_clamp_exp[il];
+-                    constexpr float eps = 1e-6f;
+-                    if (limit > eps) {
+-                        if (arch == LLM_ARCH_MAPLE || arch == LLM_ARCH_DEEPSEEK4 || (arch == LLM_ARCH_DFLASH && hparams.dsv4_hc_mult > 0) || arch == LLM_ARCH_HY_V4) {
+-                            cur = ggml_swiglu_clamp(ctx0, cur, up, limit);
+-                        } else {
+-                            up = ggml_clamp(ctx0, up, -limit, limit);
+-                            cb(up, "ffn_moe_up_clamped", il);
+-                            ggml_tensor * gate_act = ggml_silu(ctx0, cur);
+-                            cb(gate_act, "ffn_moe_silu", il);
+-                            gate_act = ggml_clamp(ctx0, gate_act, -INFINITY, limit);
+-                            cb(gate_act, "ffn_moe_silu_clamped", il);
+-                            cur = ggml_mul(ctx0, gate_act, up);
+-                        }
 -                        cb(cur, "ffn_moe_swiglu_limited", il);
 -                        break;
-                     }
-                 }
+-                    }
+-                }
 -            }
++        if (down_exps_b) {
++            experts = ggml_add_id(ctx0, experts, down_exps_b, dispatch_experts);
++            cb(experts, "ffn_moe_down_biased", il);
++        }
  
 -            if (has_gate) {
 -                cur = ggml_swiglu_split(ctx0, cur, up);
@@ -8633,113 +9425,40 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
 -        default:
 -            GGML_ABORT("fatal error");
 -    }
-+                if (has_gate) {
-+                    cur = ggml_swiglu_split(ctx0, cur, up);
-+                    cb(cur, "ffn_moe_swiglu", il);
-+                } else {
-+                    cur = ggml_silu(ctx0, cur);
-+                    cb(cur, "ffn_moe_silu", il);
-+                } break;
-+            case LLM_FFN_SITU:
-+                {
-+                    // situ(gate, up) = beta*tanh(gate/beta)*sigmoid(gate) * lb*tanh(up/lb)
-+                    GGML_ASSERT(has_gate);
-+                    const float beta = hparams.situ_beta;
-+                    const float lb   = hparams.situ_linear_beta;
-+
-+                    ggml_tensor * act = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, cur, 1.0f/beta)), beta);
-+                    act = ggml_mul(ctx0, act, ggml_sigmoid(ctx0, cur));
-+                    if (lb > 0.0f) {
-+                        up = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, up, 1.0f/lb)), lb);
-+                    }
-+                    cur = ggml_mul(ctx0, act, up);
-+                    cb(cur, "ffn_moe_situ", il);
-+                } break;
-+            case LLM_FFN_GELU:
-+                if (has_gate) {
-+                    cur = ggml_geglu_split(ctx0, cur, up);
-+                    cb(cur, "ffn_moe_geglu", il);
-+                } else {
-+                    cur = ggml_gelu(ctx0, cur);
-+                    cb(cur, "ffn_moe_gelu", il);
-+                } break;
-+            case LLM_FFN_SWIGLU_OAI_MOE:
-+                {
-+                    // TODO: move to hparams?
-+                    constexpr float alpha = 1.702f;
-+                    constexpr float limit = 7.0f;
-+                    cur = ggml_swiglu_oai(ctx0, cur, up, alpha, limit);
-+                    cb(cur, "ffn_moe_swiglu_oai", il);
-+                } break;
-+            case LLM_FFN_RELU:
-+                if (has_gate) {
-+                    cur = ggml_reglu_split(ctx0, cur, up);
-+                    cb(cur, "ffn_moe_reglu", il);
-+                } else {
-+                    cur = ggml_relu(ctx0, cur);
-+                    cb(cur, "ffn_moe_relu", il);
-+                } break;
-+            case LLM_FFN_RELU_SQR:
-+                if (has_gate) {
-+                    // TODO: add support for gated squared relu
-+                    GGML_ABORT("fatal error: gated squared relu not implemented");
-+                } else {
-+                    cur = ggml_relu(ctx0, cur);
-+                    cur = ggml_sqr(ctx0, cur);
-+                    cb(cur, "ffn_moe_relu_sqr", il);
-+                } break;
-+            default:
-+                GGML_ABORT("fatal error");
-+        }
++        return experts;
++    };
  
 -    experts = build_lora_mm_id(down_exps, cur, selected_experts, down_exps_s); // [n_embd, n_expert_used, n_tokens]
 -    if (arch == LLM_ARCH_MISTRAL4) {
 -        // src1 can exceed F16 range
 -        ggml_prec_set_src(experts, GGML_PREC_F32, 1);
--    }
--    cb(experts, "ffn_moe_down", il);
-+        experts = build_lora_mm_id(down_exps, cur, dispatch_experts, down_exps_s); // [n_embd, n_expert_used, n_tokens]
-+        if (arch == LLM_ARCH_MISTRAL4) {
-+            // src1 can exceed F16 range
-+            ggml_prec_set_src(experts, GGML_PREC_F32, 1);
++    ggml_tensor * cpu_rows = nullptr;
++    if (moe_hybrid_decode) {
++        const bool plain_swiglu = type_op == LLM_FFN_SILU && !native_gate_up_exps &&
++                (!loras || loras->empty()) && (il < 0 || hparams.swiglu_clamp_exp[il] <= 1e-6f);
++        if (moe_arena->hybrid_activation_only && ggml_siliang_moe_ffn_supported(native_gate_exps, native_up_exps,
++                    native_down_exps, hybrid_cpu_input, hybrid_cpu_ids, plain_swiglu)) {
++            cpu_rows = ggml_siliang_moe_ffn(ctx0, native_gate_exps, native_up_exps,
++                    native_down_exps, hybrid_cpu_input, hybrid_cpu_ids);
++            ggml_backend_sched_set_tensor_backend(sched, cpu_rows, backend_cpu);
++        } else {
++            cpu_rows = build_expert_rows(
++                    hybrid_cpu_input, hybrid_cpu_ids,
++                    native_up_exps, native_gate_exps, native_down_exps, native_gate_up_exps);
 +        }
-+        cb(experts, "ffn_moe_down", il);
++        cb(cpu_rows, "siliang_moe_hybrid_cpu_rows", il);
++        ggml_build_forward_expand(gf, cpu_rows);
+     }
+-    cb(experts, "ffn_moe_down", il);
  
 -    if (down_exps_s) {
 -        cb(experts, "ffn_moe_down_scaled", il);
 -    }
-+        if (down_exps_s) {
-+            cb(experts, "ffn_moe_down_scaled", il);
-+        }
++    ggml_tensor * experts = build_expert_rows(cur, dispatch_experts, up_exps, gate_exps, down_exps, gate_up_exps);
  
 -    if (down_exps_b) {
 -        experts = ggml_add_id(ctx0, experts, down_exps_b, selected_experts);
 -        cb(experts, "ffn_moe_down_biased", il);
-+        if (down_exps_b) {
-+            experts = ggml_add_id(ctx0, experts, down_exps_b, dispatch_experts);
-+            cb(experts, "ffn_moe_down_biased", il);
-+        }
-+
-+        return experts;
-+    };
-+
-+    // The CPU branch joins the host split that maps the route and runs before
-+    // the GPU branch is queued. The R/K copies the map started proceed on the
-+    // private copy stream meanwhile, so CPU compute overlaps the transfers the
-+    // GPU branch waits on. Queuing the GPU branch first would not overlap: the
-+    // scheduler synchronizes the previous backend before a split whose inputs
-+    // are all local, and the CPU branch has only local inputs.
-+    ggml_tensor * cpu_rows = nullptr;
-+    if (moe_hybrid_decode) {
-+        cpu_rows = build_expert_rows(
-+                hybrid_cpu_input, hybrid_cpu_ids,
-+                native_up_exps, native_gate_exps, native_down_exps, native_gate_up_exps);
-+        cb(cpu_rows, "siliang_moe_hybrid_cpu_rows", il);
-+        ggml_build_forward_expand(gf, cpu_rows);
-+    }
-+
-+    ggml_tensor * experts = build_expert_rows(cur, dispatch_experts, up_exps, gate_exps, down_exps, gate_up_exps);
-+
 +    if (moe_hybrid_decode) {
 +        ggml_backend_t backend_gpu = ggml_backend_sched_get_backend(sched, 0);
 +        if (backend_gpu == nullptr || backend_gpu == backend_cpu) {
@@ -8754,7 +9473,7 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
      }
  
      if (!weight_before_ffn) {
-@@ -2364,10 +2860,31 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2364,10 +2877,31 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
  
      cb(moe_out, "ffn_moe_out", il);
  
@@ -8786,7 +9505,7 @@ index 0b3bab612375b27b357971287857826dcc8b66e8..ffdb9bdb2348be65a21747168b99ae9e
  ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd) const {
      const int64_t n_embd_inp = hparams.n_embd_inp();
      const int64_t n_embd     = hparams.n_embd;
-@@ -2428,7 +2945,10 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd) const {
+@@ -2428,7 +2962,10 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd) const {
      assert(ggml_are_same_shape (inps[0], inps[1]));
      assert(ggml_are_same_stride(inps[0], inps[1]));
  
@@ -11408,14 +12127,16 @@ index 0000000000000000000000000000000000000000..72b1d213be6b1d40f687f040e8913e64
 +};
 diff --git a/src/siliang-moe-runtime.cpp b/src/siliang-moe-runtime.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c6aa68631
+index 0000000000000000000000000000000000000000..21a66f95f8fba17786d4931d83f06e1aefdb4a8e
 --- /dev/null
 +++ b/src/siliang-moe-runtime.cpp
-@@ -0,0 +1,4072 @@
+@@ -0,0 +1,4291 @@
++#include "identity-order.h"
 +#include "siliang-moe-runtime.h"
 +
 +#include "llama-impl.h"
 +#include "llama-model.h"
++#include "llama-context.h"
 +
 +#include "ggml-alloc.h"
 +#include "ggml-cpp.h"
@@ -11428,13 +12149,17 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +#include <chrono>
 +#include <condition_variable>
 +#include <cstdio>
++#include <cstdlib>
 +#include <cstring>
 +#include <exception>
++#include <iterator>
 +#include <limits>
 +#include <mutex>
 +#include <new>
++#include <stdexcept>
 +#include <string>
 +#include <thread>
++#include <unordered_map>
 +#include <vector>
 +
 +namespace {
@@ -11953,6 +12678,7 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +    // event of the map that issued the copy has completed.
 +    std::vector<std::pair<uint8_t *, size_t>> pinned_chunks;
 +    uint32_t pinned_slot_count = 0;
++    bool all_l2_pinned = false;
 +    std::vector<std::vector<uint32_t>> bank_leases;
 +    std::vector<std::vector<std::pair<int32_t, int32_t>>> bank_deferred_releases;
 +
@@ -12066,6 +12792,7 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +
 +    runtime_metrics metrics;
 +    siliang_moe_hybrid::cost_table hybrid_costs;
++    bool identity_placement = false;
 +    route_stats_metrics route_stats_data;
 +    size_t route_stats_checkpoint_index = 0;
 +    std::atomic<int32_t> failure {0};
@@ -12085,6 +12812,51 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        prefill,
 +    };
 +    route_phase phase = route_phase::none;
++    bool activation_only_active = false;
++    uint64_t activation_decode_steps = 0;
++    uint64_t activation_routes = 0;
++    uint64_t activation_cpu_experts = 0;
++    uint64_t activation_gpu_experts = 0;
++    uint64_t activation_copy_attempts = 0;
++    bool quota_armed = false;
++    uint32_t miss_quota = 0;
++    uint64_t quota_streamed = 0;
++    uint64_t activation_h2d_ops_start = 0;
++    uint64_t activation_h2d_bytes_start = 0;
++    std::pair<uint64_t, uint64_t> activation_frozen_k = {};
++
++    std::pair<uint64_t, uint64_t> k_membership() const {
++        uint64_t count = 0;
++        uint64_t hash = 14695981039346656037ULL;
++        for (size_t key = 0; key < resident.size(); ++key) {
++            if (resident[key] < 0) continue;
++            ++count;
++            for (uint64_t word : {static_cast<uint64_t>(key), static_cast<uint64_t>(resident[key])}) {
++                for (unsigned byte = 0; byte < 8; ++byte) {
++                    hash = (hash ^ ((word >> (8 * byte)) & 255)) * 1099511628211ULL;
++                }
++            }
++        }
++        return {count, hash};
++    }
++
++    void print_activation_summary(const char * reason) const {
++        if (!activation_only_active) return;
++        const auto current = k_membership();
++        LLAMA_LOG_INFO("siliang_moe_runtime: activation_only reason=%s routes=%" PRIu64
++                " cpu_experts=%" PRIu64 " gpu_K_experts=%" PRIu64
++                " weight_h2d_ops=%" PRIu64 " weight_h2d_bytes=%" PRIu64
++                " weight_copy_attempts=%" PRIu64 " K_entries=%" PRIu64
++                " K_fingerprint=%016" PRIx64 " frozen_K_unchanged=%d failure=%d\n",
++                reason, activation_routes, activation_cpu_experts, activation_gpu_experts,
++                metrics.h2d_ops - activation_h2d_ops_start, metrics.h2d_bytes - activation_h2d_bytes_start,
++                activation_copy_attempts, current.first, current.second,
++                current == activation_frozen_k ? 1 : 0, failure.load(std::memory_order_acquire));
++        if (params.hybrid_stream_miss) {
++            LLAMA_LOG_INFO("siliang_quota: final dose=%u armed=%d streamed=%" PRIu64
++                    "\n", miss_quota, quota_armed, quota_streamed);
++        }
++    }
 +
 +    void transition_worker_loop() {
 +        for (;;) {
@@ -12119,6 +12891,19 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +            if (error == 0 && (!cpu_wait || !cpu_wait(cpu))) {
 +                error = SILIANG_RUNTIME_FAILURE_L2;
 +                error_stage = "quiesce";
++            }
++
++            // transition_event follows every pending H2D on copy_stream. The next
++            // map joins this job before it can reuse a staging bank. Drop the
++            // completed DMA leases before releasing any promoted candidate.
++            if (error == 0) {
++                for (auto & leases : bank_leases) {
++                    if (!return_completed_leases(leases)) {
++                        error = SILIANG_RUNTIME_FAILURE_L2;
++                        error_stage = "candidate-unlease";
++                        break;
++                    }
++                }
 +            }
 +
 +            if (error == 0) {
@@ -12229,14 +13014,14 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        if (copy_stream && cuda_stream_synchronize) {
 +            (void) cuda_stream_synchronize(copy_stream);
 +        }
-+        for (size_t bank = 0; bank < bank_leases.size(); ++bank) {
-+            return_bank_leases(bank);
-+        }
-+        unregister_pinned_l2();
 +        if (!pending_transitions.empty()) {
 +            (void) finalize_pending_transitions();
 +        }
 +        stop_transition_worker();
++        for (size_t bank = 0; bank < bank_leases.size(); ++bank) {
++            return_bank_leases(bank);
++        }
++        unregister_pinned_l2();
 +        if (bound && ctx) {
 +            llama_siliang_moe_arena_clear(ctx);
 +            bound = false;
@@ -12308,6 +13093,8 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +    }
 +
 +    bool initialize() {
++        identity_placement = params.hybrid_activation_only;
++        miss_quota = params.hybrid_stream_miss ? 1u : 0u;
 +        if (!model || !ctx || !params.enabled || params.l1_k == 0 || params.exchange_r == 0 ||
 +            params.elevator_p == 0 || !llama_siliang_moe_arena_get_model_info(model, &model_info)) {
 +            return fail(SILIANG_RUNTIME_FAILURE_INIT, "invalid model or K/R/P configuration");
@@ -12325,6 +13112,16 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        }
 +        if ((!params.admit_k_cold || params.demote_k_hot) && params.l2_bytes == 0) {
 +            return fail(SILIANG_RUNTIME_FAILURE_INIT, "SLFU cold-admission/demotion controls require L2");
++        }
++        if (params.decode_l2_retain && (params.l2_bytes == 0 || params.demote_k_hot)) {
++            return fail(SILIANG_RUNTIME_FAILURE_INIT, "decode L2 retention requires L2 and no K demotion");
++        }
++        if ((params.hybrid_activation_only && (!params.hybrid || !params.hybrid_gpu_skip_cpu || params.demote_k_hot || params.l1_k_decode != 0)) ||
++            (params.hybrid_activation_warmup && !params.hybrid_activation_only)) {
++            return fail(SILIANG_RUNTIME_FAILURE_INIT, "activation-only requires hybrid, GPU CPU-row skipping, no K demotion and no decode-tail extension");
++        }
++        if (params.hybrid_gpu_skip_cpu && !params.hybrid) {
++            return fail(SILIANG_RUNTIME_FAILURE_INIT, "GPU CPU-row skipping requires hybrid decode");
 +        }
 +        const uint32_t route_width = static_cast<uint32_t>(model_info.top_k);
 +        if (params.route_stats) {
@@ -12369,6 +13166,25 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        }
 +        if (!load_cuda_procs()) {
 +            return fail(SILIANG_RUNTIME_FAILURE_INIT, "CUDA registry bridge is incomplete");
++        }
++        if (params.hybrid_gpu_skip_cpu) {
++            const auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(cuda));
++            bool (*supported)(ggml_backend_t, enum ggml_type) = nullptr;
++            if (!load_proc(reg, "ggml_backend_cuda_siliang_mmvq_skip_supported", supported)) {
++                return fail(SILIANG_RUNTIME_FAILURE_INIT, "GPU CPU-row skipping requires the matching CUDA backend");
++            }
++            for (int32_t layer = 0; layer < model_info.layer_count; ++layer) {
++                llama_siliang_moe_arena_layer_info info = {};
++                if (!llama_siliang_moe_arena_get_layer_info(model, layer, &info)) {
++                    continue;
++                }
++                for (uint32_t part = 0; part < info.part_count; ++part) {
++                    if (!supported(cuda, info.parts[part].type)) {
++                        return fail(SILIANG_RUNTIME_FAILURE_INIT, "GPU CPU-row skipping does not support this CUDA expert type");
++                    }
++                }
++            }
++            LLAMA_LOG_INFO("siliang_moe_runtime: GPU CPU-row skip armed=1 backend_capability=1 single_token=1\n");
 +        }
 +        if (k_ext != 0 && !load_cuda_vmm_procs()) {
 +            return fail(SILIANG_RUNTIME_FAILURE_INIT, "decode K requires the CUDA VMM bridge");
@@ -12532,7 +13348,7 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        LLAMA_LOG_INFO(
 +                "siliang_moe_runtime: armed %s arena layers=%zu/%d schemas=%zu layout=%s experts=%d top_k=%d "
 +                "K=%u R=%u P=%u policy=%s source=%s transport=private-stream-staged prefill_cap=%u "
-+                "prefill_residency=%s arena=%zu MiB pinned=%zu MiB\n",
++                "prefill_residency=%s arena=%zu MiB pinned=%zu MiB decode_l2_retain=%d pinned_cpu_pct=%u\n",
 +                params.prefill ? "decode+bounded-prefill" : "decode-only",
 +                managed_layers.size(), model_info.routed_layer_count, schemas.size(), banked ? "banked-balanced" : "global",
 +                model_info.expert_count, model_info.top_k,
@@ -12541,7 +13357,8 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +                params.prefill ? prefill_ubatch_cap : 1,
 +                params.prefill ? "K-transient-R-decode-only" : "decode-policy",
 +                arena_bytes / (1024 * 1024),
-+                ggml_backend_buffer_get_size(staging_buffer.get()) / (1024 * 1024));
++                ggml_backend_buffer_get_size(staging_buffer.get()) / (1024 * 1024), params.decode_l2_retain ? 1 : 0,
++                params.hybrid_pinned_cpu_pct);
 +        for (size_t schema_index = 0; schema_index < schemas.size(); ++schema_index) {
 +            size_t layer_count = 0;
 +            for (int32_t layer : managed_layers) {
@@ -13401,6 +14218,7 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        metrics.pin_warmup_ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
 +                std::chrono::steady_clock::now() - warmup_start).count());
 +        pinned_slot_count = static_cast<uint32_t>(wanted_slots);
++        all_l2_pinned = pinned_slot_count == slot_count;
 +        metrics.pinned_slots_armed = pinned_slot_count;
 +        LLAMA_LOG_INFO("siliang_moe_runtime: pinned L2 slots=%u/%u (%zu MiB) chunks=%zu register=%.1f ms warmup=%.1f ms; "
 +                       "decode and prefill copies of these slots skip P\n",
@@ -13415,6 +14233,19 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        }
 +        pinned_chunks.clear();
 +        pinned_slot_count = 0;
++        all_l2_pinned = false;
++    }
++
++    // Both paths own the bank exclusively and have observed its copy fence.
++    bool return_completed_leases(std::vector<uint32_t> & leases) {
++        while (!leases.empty()) {
++            if (!cpu_unlease(cpu, leases.back())) {
++                return false;
++            }
++            leases.pop_back();
++            ++metrics.lease_returns;
++        }
++        return true;
 +    }
 +
 +    // Only after every copy recorded under this bank has completed.
@@ -13422,12 +14253,10 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        if (bank >= bank_leases.size()) {
 +            return;
 +        }
-+        for (uint32_t slot : bank_leases[bank]) {
-+            if (cpu_unlease(cpu, slot)) {
-+                ++metrics.lease_returns;
-+            }
++        if (!return_completed_leases(bank_leases[bank])) {
++            fail(SILIANG_RUNTIME_FAILURE_L2, "completed L2 lease return failed");
++            return;
 +        }
-+        bank_leases[bank].clear();
 +        for (const auto & release : bank_deferred_releases[bank]) {
 +            uint32_t released_slot = 0;
 +            if (cpu_release(cpu, static_cast<uint32_t>(release.first), static_cast<uint32_t>(release.second),
@@ -13843,7 +14672,14 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +
 +    bool copy_expert(
 +            int32_t layer, int32_t expert, int32_t physical, size_t staging_lane, bool release_l2,
-+            bool direct = false) {
++            bool direct = false, bool frozen_exchange = false) {
++        if (params.hybrid_activation_only && (activation_only_active || phase == route_phase::prefill)) {
++            ++activation_copy_attempts;
++            if (!frozen_exchange || !quota_armed || miss_quota == 0 || phase != route_phase::decode ||
++                    !activation_only_active || !direct || release_l2) {
++                return fail(SILIANG_RUNTIME_FAILURE_H2D, "unapproved frozen route expert-weight H2D");
++            }
++        }
 +        auto & descriptor = layers[static_cast<size_t>(layer)];
 +        if (direct && l2_enabled && pinned_l2_slot(layer, expert)) {
 +            // straight from the registered L2 slot; the lease holds it until this bank's event completes
@@ -13878,6 +14714,9 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +            }
 +            ++metrics.direct_experts;
 +            return true;
++        }
++        if (frozen_exchange) {
++            return fail(SILIANG_RUNTIME_FAILURE_H2D, "frozen exchange requires a registered L2 slot");
 +        }
 +        if (direct && pinned_slot_count != 0) {
 +            ++metrics.direct_fallbacks;
@@ -14258,11 +15097,21 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        if (phase == next) {
 +            return;
 +        }
++        if (params.hybrid_activation_only && next == route_phase::prefill) {
++            fail(SILIANG_RUNTIME_FAILURE_ROUTE, "activation-only prefill escaped the CPU graph");
++            return;
++        }
 +        if (phase == route_phase::prefill) {
 +            close_prefill_pass("phase-change");
 +        }
 +        if (phase == route_phase::decode) {
++            print_activation_summary("phase-change");
 +            close_decode_stretch();
++        }
++        if (next == route_phase::prefill && !params.hybrid_activation_only) {
++            activation_only_active = false;
++            activation_decode_steps = 0;
++            activation_routes = activation_cpu_experts = activation_gpu_experts = activation_copy_attempts = 0;
 +        }
 +        if (next == route_phase::decode && params.route_stats) {
 +            decode_open = true;
@@ -14323,6 +15172,7 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        // Capacity and route validation are complete before the phase transition
 +        // invalidates any persistent decode mapping.
 +        enter_phase(route_phase::prefill);
++        if (failure.load(std::memory_order_acquire) != 0) return false;
 +        if (!managed_layers.empty() && layer == managed_layers.front()) {
 +            open_prefill_pass(count / static_cast<size_t>(model_info.top_k));
 +        }
@@ -14726,6 +15576,10 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        return true;
 +    }
 +
++    std::vector<size_t> placement_order(const std::vector<int64_t> & keys) const {
++        return identity_placement ? siliang_identity_order::order(keys) : std::vector<size_t>{};
++    }
++
 +    // Same decision the route loop makes for a non-resident expert, without
 +    // changing slot state or rejection counters.
 +    bool predict_k_admission(int32_t layer, int64_t key, bool in_l2, const std::vector<int64_t> & route_keys) {
@@ -14741,6 +15595,52 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        metrics.k_rejections = rejections;
 +        --frequencies[static_cast<size_t>(key)];
 +        return admit && slot >= 0;
++    }
++
++    void freeze_activation_only() {
++        activation_only_active = true;
++        if (params.hybrid_stream_miss) {
++            quota_armed = true;
++            LLAMA_LOG_INFO("siliang_quota: server armed dose=1 source=pinned-L2 order=router\n");
++        }
++        activation_frozen_k = k_membership();
++        activation_h2d_ops_start = metrics.h2d_ops;
++        activation_h2d_bytes_start = metrics.h2d_bytes;
++        LLAMA_LOG_INFO("siliang_moe_runtime: activation_only reason=freeze warmup_steps=%u decode_step=%" PRIu64
++                " K_entries=%" PRIu64 " K_fingerprint=%016" PRIx64 " LUT_bypassed=1\n",
++                params.hybrid_activation_warmup, activation_decode_steps,
++                activation_frozen_k.first, activation_frozen_k.second);
++    }
++
++    void plan_activation_only_route(
++            int32_t layer, const int32_t * logical, const std::vector<int64_t> & route_keys,
++            std::vector<uint8_t> & cpu_route, uint32_t & cpu_l2, uint32_t & cpu_miss) {
++        cpu_route.assign(route_keys.size(), 0);
++        cpu_l2 = cpu_miss = 0;
++        uint32_t selected = 0;
++        for (size_t index = 0; index < route_keys.size(); ++index) {
++            if (resident[static_cast<size_t>(route_keys[index])] >= 0) {
++                ++activation_gpu_experts;
++                continue;
++            }
++            // With a fully registered LRU/LFU arena, prepare_l2 also places
++            // cold misses in pinned storage. Preserve the same router rank
++            // regardless of the previous request's cache history.
++            const bool can_prepare = all_l2_pinned &&
++                    (params.l2_policy == LLAMA_SILIANG_EXPERT_CACHE_POLICY_LRU ||
++                     params.l2_policy == LLAMA_SILIANG_EXPERT_CACHE_POLICY_LFU);
++            if (quota_armed && selected < miss_quota &&
++                    (!params.hybrid_stream_miss || can_prepare || pinned_l2_slot(layer, logical[index]))) {
++                ++selected;
++                continue;
++            }
++            cpu_route[index] = 1;
++            ++activation_cpu_experts;
++            const int location = cpu_location(cpu, static_cast<uint32_t>(layer), static_cast<uint32_t>(logical[index]));
++            if (location == GGML_SILIANGEM_EXPERT_LOCATION_RESIDENT || location == GGML_SILIANGEM_EXPERT_LOCATION_TRANSIENT) ++cpu_l2;
++            else ++cpu_miss;
++        }
++        ++activation_routes;
 +    }
 +
 +    // Decode only. Marks the bypass experts that run on CPU from L2. Predicted
@@ -14765,7 +15665,9 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        std::vector<uint8_t> candidate_in_l2(count, 0);
 +        uint32_t forced_gpu = 0;
 +        bool gpu_slot = false;
-+        for (size_t index = 0; index < count; ++index) {
++        const auto candidate_order = placement_order(route_keys);
++        for (size_t ordinal = 0; ordinal < count; ++ordinal) {
++            const size_t index = identity_placement ? candidate_order[ordinal] : ordinal;
 +            const int64_t key = route_keys[index];
 +            if (resident[static_cast<size_t>(key)] >= 0) {
 +                gpu_slot = true;
@@ -14793,7 +15695,7 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        route.l2 = static_cast<uint32_t>(l2_candidates.size());
 +        route.miss = static_cast<uint32_t>(miss_candidates.size());
 +        route.g = forced_gpu;
-+        const auto share = hybrid_costs.lookup(route);
++        const auto share = hybrid_costs.lookup(route, params.hybrid_pinned_cpu_pct);
 +        for (size_t taken = 0; taken < share.pinned && taken < pinned_candidates.size(); ++taken) {
 +            cpu_route[pinned_candidates[pinned_candidates.size() - 1 - taken]] = 1;
 +        }
@@ -14813,7 +15715,7 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        }
 +        if (!gpu_slot) {
 +            // the highest-ranked expert anchors the GPU branch
-+            cpu_route[0] = 0;
++            cpu_route[identity_placement ? candidate_order.front() : 0] = 0;
 +            ++metrics.hybrid_gpu_anchors;
 +        }
 +        for (size_t index = 0; index < count; ++index) {
@@ -14893,11 +15795,20 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        if (k_ext_active && layer == managed_layers.front()) {
 +            check_decode_extension();
 +        }
++        if (params.hybrid_activation_only) {
++            if (layer == managed_layers.front()) ++activation_decode_steps;
++            // A single-token prefill tail may enter decode before layer zero.
++            if (!activation_only_active && (params.hybrid_activation_warmup == 0 || activation_decode_steps > params.hybrid_activation_warmup)) {
++                freeze_activation_only();
++            }
++        }
 +        const auto host_start = std::chrono::steady_clock::now();
 +        std::vector<uint8_t> cpu_route(count, 0);
 +        uint32_t hybrid_cpu_l2 = 0;
 +        uint32_t hybrid_cpu_miss = 0;
-+        if (params.hybrid) {
++        if (activation_only_active) {
++            plan_activation_only_route(layer, logical, route_keys, cpu_route, hybrid_cpu_l2, hybrid_cpu_miss);
++        } else if (params.hybrid) {
 +            plan_hybrid_route(layer, logical, route_keys, cpu_route, hybrid_cpu_l2, hybrid_cpu_miss);
 +        }
 +        needed.clear();
@@ -14918,6 +15829,7 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +
 +        bool copied = false;
 +        bool exchange_used = false;
++        int32_t streamed_rank = -1;
 +        size_t exchange_bank = exchange_release_events.size();
 +        size_t exchange_lane = 0;
 +        size_t staging_lane = 0;
@@ -14928,7 +15840,9 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +        bool k_reuse_fenced = false;
 +        std::vector<int64_t> policy_protected_keys = route_keys;
 +        std::vector<char> verify_kind(params.verify ? count : 0, 'R');
-+        for (size_t index = 0; index < count; ++index) {
++        const auto admission_order = placement_order(route_keys);
++        for (size_t ordinal = 0; ordinal < count; ++ordinal) {
++            const size_t index = identity_placement ? admission_order[ordinal] : ordinal;
 +            const int64_t key = route_keys[index];
 +            if (frequencies[static_cast<size_t>(key)] == std::numeric_limits<uint64_t>::max()) {
 +                return fail(SILIANG_RUNTIME_FAILURE_ROUTE, "frequency counter overflow");
@@ -14970,7 +15884,12 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +                return fail(SILIANG_RUNTIME_FAILURE_L2, "prepared L2 expert has no resident or transient location");
 +            }
 +            bool admit = true;
-+            if (params.l1_policy == LLAMA_SILIANG_EXPERT_CACHE_POLICY_CUMULATIVE_LFU_ADMISSION &&
++            if (activation_only_active) {
++                if (!quota_armed || exchange_lane >= miss_quota || !l2_persistent) {
++                    return fail(SILIANG_RUNTIME_FAILURE_ROUTE, "frozen exchange quota or pinned residency violated");
++                }
++                admit = false;
++            } else if (params.l1_policy == LLAMA_SILIANG_EXPERT_CACHE_POLICY_CUMULATIVE_LFU_ADMISSION &&
 +                !params.admit_k_cold && was_cold) {
 +                admit = false;
 +                slot = -1;
@@ -14989,8 +15908,18 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +                if (exchange_physical < 0) {
 +                    return fail(SILIANG_RUNTIME_FAILURE_ROUTE, "R bypass has no valid schema-bank translation");
 +                }
-+                if (!copy_expert(layer, logical[index], exchange_physical, staging_lane++, false, true)) {
++                if (!copy_expert(layer, logical[index], exchange_physical, staging_lane++, false, true, activation_only_active)) {
 +                    return false;
++                }
++                if (activation_only_active) {
++                    // Router rank is independent of the physical exchange lane.
++                    if (streamed_rank < 0 || static_cast<int32_t>(index) < streamed_rank) {
++                        streamed_rank = static_cast<int32_t>(index);
++                    }
++                    ++quota_streamed;
++                    if (params.hybrid_stream_miss && quota_streamed == 1) {
++                        LLAMA_LOG_INFO("siliang_quota: first streamed miss layer=%d expert=%d\n", layer, logical[index]);
++                    }
 +                }
 +                physical[index] = exchange_physical;
 +                ++exchange_lane;
@@ -15069,7 +15998,7 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +                // an extra decode K slot is dropped at the next prefill: keeping its L2 copy measured 8.9 vs
 +                // 7.0 tok/s (uncached 10% vs 16%) against releasing it like a base K admission
 +                !copy_expert(layer, logical[index], admission_physical, staging_lane++,
-+                        l2_persistent && admission_physical >= static_cast<int32_t>(k_ext), true)) {
++                        !params.decode_l2_retain && l2_persistent && admission_physical >= static_cast<int32_t>(k_ext), true)) {
 +                return false;
 +            }
 +            metrics.k_ext_admissions += admission_physical < static_cast<int32_t>(k_ext);
@@ -15096,6 +16025,14 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +            ++route_admissions;
 +        }
 +
++        if (activation_only_active && copied && (streamed_rank < 0 || !exchange_used || route_admissions != 0)) {
++            return fail(SILIANG_RUNTIME_FAILURE_H2D, "frozen decode copy outside the authorized exchange slot");
++        }
++        if (params.hybrid_activation_only && !activation_only_active &&
++            params.hybrid_activation_warmup > 0 && activation_decode_steps >= params.hybrid_activation_warmup &&
++            layer == managed_layers.back()) {
++            freeze_activation_only();
++        }
 +        if (exchange_used) {
 +            exchange_bank_used[exchange_bank] = 1;
 +        }
@@ -15401,6 +16338,7 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +                           " skipped=%" PRIu64 "\n",
 +                    metrics.verify_entries, metrics.verify_windows, metrics.verify_mismatches, metrics.verify_skipped);
 +        }
++        print_activation_summary("final");
 +        print_route_stats();
 +        if (metrics.prefill_bitmap_sweeps != 0 || metrics.prefill_bitmap_incomplete != 0) {
 +            const double coverage = metrics.prefill_bitmap_needed == 0 ? 0.0 :
@@ -15486,10 +16424,10 @@ index 0000000000000000000000000000000000000000..508d971c25405067716b9f067913582c
 +}
 diff --git a/src/siliang-moe-runtime.h b/src/siliang-moe-runtime.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..2e374427813aad8142028a6d8c738d433842dc12
+index 0000000000000000000000000000000000000000..12a9724bf6f9229d71d81e2e34320a28e9b350a3
 --- /dev/null
 +++ b/src/siliang-moe-runtime.h
-@@ -0,0 +1,464 @@
+@@ -0,0 +1,471 @@
 +#pragma once
 +
 +#include "llama.h"
@@ -15905,9 +16843,16 @@ index 0000000000000000000000000000000000000000..2e374427813aad8142028a6d8c738d43
 +        return side != 0;
 +    }
 +
-+    cpu_share lookup(const route_classes & route) const {
++    cpu_share lookup(const route_classes & route, uint32_t pinned_cpu_pct = 0) const {
 +        if (side == 0 || route.pinned + route.l2 + route.miss + route.g >= side) {
 +            return {};
++        }
++        // A pinned-only warmup may choose a fixed CPU share. Other routes
++        // still use the table, including those with any forced GPU admission.
++        if (pinned_cpu_pct && pinned_cpu_pct <= 100 && !route.g && !route.l2 && !route.miss) {
++            cpu_share share;
++            share.pinned = static_cast<uint8_t>((route.pinned * pinned_cpu_pct + 50u) / 100u);
++            return share;
 +        }
 +        return entries[index(route)];
 +    }
@@ -15955,14 +16900,15 @@ index 0000000000000000000000000000000000000000..2e374427813aad8142028a6d8c738d43
 +
 +LLAMA_API void siliang_moe_runtime_reset_prefill_trace(struct siliang_moe_runtime * runtime);
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 9b3a4fcc4bbf6afc77cc8554fa14412722b887b4..8244dcbb99f2fb414f49a9a4aaf2e6f29bc5906f 100644
+index 9b3a4fcc4bbf6afc77cc8554fa14412722b887b4..d6e6bbd16d1fc770e0f5bc5a78a95a8374f130e8 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -297,6 +297,7 @@ llama_build_and_test(test-thread-safety.cpp ARGS -m "${MODEL_DEST}" -ngl 99 -p "
+@@ -297,6 +297,8 @@ llama_build_and_test(test-thread-safety.cpp ARGS -m "${MODEL_DEST}" -ngl 99 -p "
  set_tests_properties(test-thread-safety PROPERTIES FIXTURES_REQUIRED test-download-model)
  
  llama_build_and_test(test-arg-parser.cpp)
 +llama_build_and_test(test-siliang-prefill.cpp)
++llama_build_and_test(test-siliang-ffn.cpp)
  llama_build_and_test(test-model-resolution.cpp)
  # the test serves its repos from an httplib server, and the library links it privately
  target_link_libraries(test-model-resolution PRIVATE cpp-httplib)
@@ -16437,13 +17383,234 @@ index e0907631abd8a89e5b6dbadf10d28b65ed483b9a..ea164bfe12351845c9bad0e1e3953daa
      printf("test-arg-parser: test invalid usage\n\n");
  
      // missing value
+diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
+index 5a8a196c1f35f36d46f5793181ef748be2472f5e..d4708cbbe6e2e5e2b9dd6e569acc8d2ffcad50dc 100644
+--- a/tests/test-llama-archs.cpp
++++ b/tests/test-llama-archs.cpp
+@@ -123,7 +123,9 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe) {
+     uint32_t n_head  = 2;
+     uint32_t n_ff    = 384;
+     uint32_t n_layer = 2;
+-    if (arch == LLM_ARCH_LLAMA4) {
++    if (arch == LLM_ARCH_QWEN4EXP) {
++        n_layer = 4;
++    } else if (arch == LLM_ARCH_LLAMA4) {
+         n_layer = 4; // hparams.n_no_rope_layer_step is hard-coded to 4
+     } else if (arch == LLM_ARCH_GEMMA4) {
+         n_embd = 128;
+@@ -199,7 +201,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe) {
+     ms.add_kv(LLM_KV_LOGIT_SCALE,             1.0f);
+     ms.add_kv(LLM_KV_TIME_MIX_EXTRA_DIM,      uint32_t(64));
+     ms.add_kv(LLM_KV_TIME_DECAY_EXTRA_DIM,    uint32_t(128));
+-    ms.add_kv(LLM_KV_FULL_ATTENTION_INTERVAL, uint32_t(2));
++    ms.add_kv(LLM_KV_FULL_ATTENTION_INTERVAL, arch == LLM_ARCH_QWEN4EXP ? uint32_t(4) : uint32_t(2));
+ 
+     if (arch == LLM_ARCH_PLAMO2 || arch == LLM_ARCH_JAMBA || arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE ||
+             arch == LLM_ARCH_GRANITE_HYBRID || arch == LLM_ARCH_LFM2 || arch == LLM_ARCH_LFM2MOE || arch == LLM_ARCH_KIMI_LINEAR ||
+@@ -309,7 +311,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe) {
+         }
+ 
+         // the PLE history lives in the recurrent cache, so it must sit on a linear attention layer
+-        ms.add_kv(LLM_KV_PLE_LAYERS,                  std::vector<uint32_t>({ 0 }));
++        ms.add_kv(LLM_KV_PLE_LAYERS,                  std::vector<uint32_t>({ 1 }));
+         ms.add_kv(LLM_KV_PLE_NGRAM_SIZE,              ple_ngram_size);
+         ms.add_kv(LLM_KV_PLE_HEADS_PER_NGRAM,         ple_heads_per_ngram);
+         ms.add_kv(LLM_KV_PLE_CONV_KERNEL,             uint32_t(4));
+diff --git a/tests/test-recurrent-state-rollback.cpp b/tests/test-recurrent-state-rollback.cpp
+index fdac344d8990ecb995e025d47fb38e8243c09179..fbf778532465af0996a100fa01278955f2753b25 100644
+--- a/tests/test-recurrent-state-rollback.cpp
++++ b/tests/test-recurrent-state-rollback.cpp
+@@ -104,6 +104,76 @@ static double nmse(const float * a, const float * b, int n) {
+     return mse_a0 == 0.0 ? (mse_ab == 0.0 ? 0.0 : std::numeric_limits<double>::infinity()) : mse_ab/mse_a0;
+ }
+ 
++static bool test_prompt_trim_recovery(const common_params & params, llama_model * model, uint8_t fill) {
++    llama_context_ptr target(make_ctx(params, model, fill));
++    llama_context_ptr reference(make_ctx(params, model, fill));
++    auto plain_params = common_context_params_to_llama(params);
++    plain_params.n_seq_max = 1;
++    plain_params.n_rs_seq = 0;
++    llama_context_ptr draft(init_ctx(model, plain_params, fill));
++    if (!target || !reference || !draft) {
++        return false;
++    }
++    if (llama_n_rs_seq(target.get()) < 3) {
++        fprintf(stderr, "%s : skipping model without bounded rollback\n", __func__);
++        return true;
++    }
++
++    const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
++    std::vector<llama_token> old_prompt(32), new_prompt(16);
++    for (size_t i = 0; i < old_prompt.size(); ++i) {
++        old_prompt[i] = (llama_token) ((i + 3) % n_vocab);
++    }
++    for (size_t i = 0; i < new_prompt.size(); ++i) {
++        new_prompt[i] = (llama_token) ((i + 7) % n_vocab);
++    }
++    if (!decode_tokens(reference.get(), new_prompt, (uint32_t) new_prompt.size())) {
++        return false;
++    }
++    const float * reference_logits = llama_get_logits_ith(reference.get(), -1);
++    if (reference_logits == nullptr) {
++        return false;
++    }
++
++    common_memory memory;
++    memory.init(target.get(), draft.get());
++    for (llama_pos p0 : { 1, 29 }) {
++        memory.seq_rm(0, -1, -1);
++        if (!decode_tokens(target.get(), old_prompt, (uint32_t) old_prompt.size()) ||
++                !decode_tokens(draft.get(), old_prompt, (uint32_t) old_prompt.size())) {
++            return false;
++        }
++        // p0=1 exceeds the target's window; p0=29 succeeds there but the draft rejects it.
++        auto * rejected = p0 == 1 ? target.get() : draft.get();
++        if (llama_memory_seq_rm(llama_get_memory(rejected), 0, p0, -1) ||
++                memory.seq_rm_or_clear(0, p0, -1)) {
++            fprintf(stderr, "%s : expected a rejected trim and full clear at %d\n", __func__, p0);
++            return false;
++        }
++        for (auto * ctx : { target.get(), draft.get() }) {
++            if (llama_memory_seq_pos_max(llama_get_memory(ctx), 0) != -1 ||
++                    !decode_tokens(ctx, new_prompt, (uint32_t) new_prompt.size())) {
++                return false;
++            }
++            const float * logits = llama_get_logits_ith(ctx, -1);
++            if (logits == nullptr || nmse(reference_logits, logits, n_vocab) > 1e-5) {
++                fprintf(stderr, "%s : reset/replay differs from a fresh context at %d\n", __func__, p0);
++                return false;
++            }
++        }
++    }
++
++    common_memory target_only;
++    target_only.init(target.get());
++    if (!target_only.seq_rm_or_clear(0, 13, -1) ||
++            llama_memory_seq_pos_max(llama_get_memory(target.get()), 0) != 12) {
++        fprintf(stderr, "%s : supported trim must retain its prefix\n", __func__);
++        return false;
++    }
++    fprintf(stderr, "%s : rejected target/draft trims reset and replay correctly\n", __func__);
++    return true;
++}
++
+ // Roll back multiple sequences, then replay them in a single batch whose
+ // per-seq token count exceeds n_ubatch: each seq's replay spans several
+ // ubatches while its rollback restore is still pending. Compared against a
+@@ -511,6 +581,9 @@ int main(int argc, char ** argv) {
+ 
+     for (uint8_t fill : { 0, 0x3e }) {
+         fprintf(stderr, "%s : testing with cache fill 0x%02x\n", __func__, fill);
++        if (!test_prompt_trim_recovery(params, model, fill)) {
++            return 1;
++        }
+         if (test_rollback(params, model, fill) != 0) {
+             return 1;
+         }
+diff --git a/tests/test-siliang-ffn.cpp b/tests/test-siliang-ffn.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..6dbafe2c7d259b54d49da4840e2e6b8ee4c2c3c6
+--- /dev/null
++++ b/tests/test-siliang-ffn.cpp
+@@ -0,0 +1,90 @@
++#include "ggml.h"
++#include "ggml-backend.h"
++
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <vector>
++
++#undef NDEBUG
++#include <cassert>
++
++// Exercise real quantized dot products without a model file. The last tiles of
++// both projections are partial. A masked CPU row must not retain old output.
++static void fill_bank(ggml_tensor * bank, int seed) {
++    std::vector<float> data(ggml_nelements(bank));
++    std::vector<float> importance(bank->ne[0], 1.0f);
++    for (size_t i = 0; i < data.size(); ++i) {
++        data[i] = std::sin(float((i * 43 + seed) % 521)) / 9.0f;
++    }
++    const size_t written = ggml_quantize_chunk(bank->type, data.data(), bank->data, 0,
++            ggml_nrows(bank), bank->ne[0], importance.data());
++    assert(written == ggml_nbytes(bank));
++}
++
++int main() {
++    ggml_backend_load_all();
++    auto cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
++    assert(cpu != nullptr);
++    auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(cpu));
++    auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
++            ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads"));
++    assert(set_threads != nullptr);
++
++    ggml_context * ctx = ggml_init({ 8 * 1024 * 1024, nullptr, false });
++    assert(ctx != nullptr);
++    auto gate = ggml_new_tensor_3d(ctx, GGML_TYPE_IQ2_XS, 256, 96, 4);
++    auto up   = ggml_new_tensor_3d(ctx, GGML_TYPE_IQ2_XS, 256, 96, 4);
++    auto down = ggml_new_tensor_3d(ctx, GGML_TYPE_IQ4_NL, 96, 71, 4);
++    fill_bank(gate, 7);
++    fill_bank(up, 23);
++    fill_bank(down, 61);
++    auto x = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 256);
++    for (int i = 0; i < 256; ++i) {
++        static_cast<float *>(x->data)[i] = std::cos(float(i));
++    }
++
++    auto ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 3);
++    auto ref_ids = ggml_dup_tensor(ctx, ids);
++    assert(ggml_siliang_moe_ffn_supported(gate, up, down, x, ids, true));
++    assert(!ggml_siliang_moe_ffn_supported(gate, up, down, x, ids, false));
++    assert(!ggml_siliang_moe_ffn_supported(gate, up, gate, x, ids, true));
++    auto batch = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 256, 2);
++    assert(!ggml_siliang_moe_ffn_supported(gate, up, down, batch, ids, true));
++
++    auto g = ggml_mul_mat_id(ctx, gate, x, ref_ids);
++    auto u = ggml_mul_mat_id(ctx, up, x, ref_ids);
++    auto ref = ggml_mul_mat_id(ctx, down, ggml_swiglu_split(ctx, g, u), ref_ids);
++    auto fused = ggml_siliang_moe_ffn(ctx, gate, up, down, x, ids);
++    auto graph = ggml_new_graph(ctx);
++    ggml_build_forward_expand(graph, ref);
++    ggml_build_forward_expand(graph, fused);
++
++    const int32_t routes[][3] = { { 3, 0, 1 }, { -1, 2, -1 }, { -1, -1, -1 }, { 1, -1, 3 } };
++    for (int threads : { 1, 4 }) {
++        set_threads(cpu, threads);
++        for (const auto & route : routes) {
++            std::memcpy(ids->data, route, sizeof(route));
++            for (int i = 0; i < 3; ++i) {
++                static_cast<int32_t *>(ref_ids->data)[i] = route[i] < 0 ? i : route[i];
++            }
++            std::memset(fused->data, 0xff, ggml_nbytes(fused));
++            assert(ggml_backend_graph_compute(cpu, graph) == GGML_STATUS_SUCCESS);
++            for (int i = 0; i < 3; ++i) {
++                bool nonzero = false;
++                for (int j = 0; j < 71; ++j) {
++                    const float got = static_cast<float *>(fused->data)[71*i + j];
++                    const float expected = static_cast<float *>(ref->data)[71*i + j];
++                    assert(std::isfinite(got) && std::isfinite(expected));
++                    assert(route[i] < 0 ? got == 0.0f : std::abs(got - expected) < 1e-5f);
++                    nonzero |= got != 0.0f;
++                }
++                assert(nonzero == (route[i] >= 0));
++            }
++        }
++    }
++    ggml_free(ctx);
++    ggml_backend_free(cpu);
++    ggml_quantize_free();
++    return 0;
++}
 diff --git a/tests/test-siliang-prefill.cpp b/tests/test-siliang-prefill.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..d4237159e5c1f1c284c5c466a13fc93ec4e17db2
+index 0000000000000000000000000000000000000000..a316e246fd9ca75c4026cdea7af77f98b3c0250f
 --- /dev/null
 +++ b/tests/test-siliang-prefill.cpp
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,223 @@
 +#include "../src/siliang-moe-runtime.h"
++#include "../src/identity-order.h"
 +
 +#include <cstdint>
 +#include <type_traits>
@@ -16626,7 +17793,33 @@ index 0000000000000000000000000000000000000000..d4237159e5c1f1c284c5c466a13fc93e
 +    assert(!table.build(hybrid_cost(100, 900, 100, 100, 700, 1), 0));
 +}
 +
++static void test_pinned_only_warmup_and_identity_order() {
++    siliang_moe_hybrid::cost_table table;
++    assert(table.build(hybrid_cost(350, 650, 400, 40, 900, 170), 10));
++    const uint8_t expected[] = {0, 0, 1, 1, 2, 2, 2, 3, 3, 4, 4};
++    for (uint32_t count = 0; count <= 10; ++count) {
++        const auto route = hybrid_route(count, 0, 0, 0);
++        assert(table.lookup(route, 40).pinned == expected[count]);
++        assert(table.lookup(route, 100).pinned == count);
++    }
++    for (const auto & route : {hybrid_route(5, 1, 0, 0), hybrid_route(5, 0, 1, 0), hybrid_route(5, 0, 0, 1)}) {
++        const auto original = table.lookup(route);
++        const auto mixed = table.lookup(route, 100);
++        assert(original.pinned == mixed.pinned && original.l2 == mixed.l2 && original.miss == mixed.miss);
++    }
++    assert(table.lookup(hybrid_route(11, 0, 0, 0), 40).pinned == 0);
++    const std::vector<int64_t> a {0, 7, 9, 123, 27, 119};
++    const std::vector<int64_t> b {27, 123, 7, 119, 0, 9};
++    const auto left = siliang_identity_order::order(a);
++    const auto right = siliang_identity_order::order(b);
++    assert(left.size() == a.size() && right.size() == b.size());
++    for (size_t i = 0; i < a.size(); ++i) {
++        assert(a[left[i]] == b[right[i]]);
++    }
++}
++
 +int main() {
++    test_pinned_only_warmup_and_identity_order();
 +    test_batch_union_preserves_first_seen_order_and_choice_mapping();
 +    test_union_capacity_is_fail_closed();
 +    test_large_microbatch_is_bounded_by_expert_count();
@@ -16640,7 +17833,7 @@ index 0000000000000000000000000000000000000000..d4237159e5c1f1c284c5c466a13fc93e
 +    return 0;
 +}
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index e95fb63ab3cca4352f627738edb077ce8413b31f..dabeccf6843172be0e7cc9492818aecd388e6d70 100644
+index e95fb63ab3cca4352f627738edb077ce8413b31f..633f378f70bfdc1614d04b88442f2363b3afae80 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -20,6 +20,8 @@
@@ -16899,7 +18092,42 @@ index e95fb63ab3cca4352f627738edb077ce8413b31f..dabeccf6843172be0e7cc9492818aecd
  
              // if the lora is temporarily disabled for an alora, re-enable it
              // for next time
-@@ -3520,6 +3656,14 @@ private:
+@@ -3138,6 +3274,8 @@ private:
+                     // used to determine the number of tokens added to the batch for the current slot
+                     const auto n_tokens_prev = batch.size();
+ 
++                    bool prompt_trimmed = false;
++
+                     // TODO: maybe move branch to outside of this loop in the future
+                     if (slot.state == SLOT_STATE_STARTED) {
+                         slot.stats.update_prompt_start();
+@@ -3406,6 +3544,14 @@ private:
+                             SLT_WRN(slot, "n_past was set to %d\n", n_past);
+                         }
+ 
++                        const llama_pos trim_pos = slot.prompt.tokens.pos_next(n_past);
++                        if (!slot.mem.seq_rm_or_clear(slot.id, trim_pos, -1)) {
++                            SLT_WRN(slot, "prompt cache rollback rejected at position %d; clearing the slot and reprocessing the full prompt\n", trim_pos);
++                            slot.prompt.clear();
++                            n_past = 0;
++                        }
++                        prompt_trimmed = true;
++
+                         slot.stats.n_prompt_cached    = n_past;
+                         slot.stats.n_prompt_processed = 0;
+ 
+@@ -3441,7 +3587,9 @@ private:
+ 
+                     SLT_TRC(slot, "cached n_tokens = %d, memory_seq_rm [%d, end)\n", slot.prompt.n_tokens(), p0);
+ 
+-                    slot.mem.seq_rm(slot.id, p0, -1);
++                    if (!prompt_trimmed) {
++                        slot.mem.seq_rm(slot.id, p0, -1);
++                    }
+ 
+                     // If using an alora, there may be uncached tokens that come
+                     // before the invocation sequence. When this happens, the
+@@ -3520,6 +3668,14 @@ private:
                      const auto & spans = slot.task->params.message_spans;
                      const auto last_user_pos = spans.last_user_message_pos();
  
@@ -16914,7 +18142,7 @@ index e95fb63ab3cca4352f627738edb077ce8413b31f..dabeccf6843172be0e7cc9492818aecd
                      // add prompt tokens for processing in the current batch
                      while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch) {
                          // get next token to process
-@@ -3551,7 +3695,12 @@ private:
+@@ -3551,7 +3707,12 @@ private:
                              const auto pos = slot.prompt.n_tokens();
                              const auto & checkpoints = slot.prompt.checkpoints;
  
@@ -16928,7 +18156,7 @@ index e95fb63ab3cca4352f627738edb077ce8413b31f..dabeccf6843172be0e7cc9492818aecd
                                  break;
                              }
                          }
-@@ -3562,7 +3711,7 @@ private:
+@@ -3562,7 +3723,7 @@ private:
                          //  - 4
                          // ref: https://github.com/ggml-org/llama.cpp/pull/20288
                          if (do_checkpoint) {
@@ -16937,7 +18165,7 @@ index e95fb63ab3cca4352f627738edb077ce8413b31f..dabeccf6843172be0e7cc9492818aecd
  
                              bool should_break = false;
                              for (int offset : checkpoint_offsets) {
-@@ -3572,12 +3721,25 @@ private:
+@@ -3572,12 +3733,25 @@ private:
                                      break;
                                  }
                              }
@@ -16964,7 +18192,7 @@ index e95fb63ab3cca4352f627738edb077ce8413b31f..dabeccf6843172be0e7cc9492818aecd
                      // the number of tokens added to the batch for the current slot
                      const auto n_tokens_cur = batch.size() - n_tokens_prev;
  
-@@ -3736,6 +3898,20 @@ private:
+@@ -3736,6 +3910,20 @@ private:
          } else {
              // success, apply batch metrics
              metrics_post_decode(off, batch_view.n_tokens, has_output);

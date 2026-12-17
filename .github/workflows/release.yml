@@ -9,7 +9,7 @@ on:
       tag:
         description: "Existing tag whose successful Siliang CI artifacts should be published"
         required: true
-        default: "v0.1.8"
+        default: "v0.1.9"
         type: string
 
 concurrency:
@@ -159,20 +159,26 @@ jobs:
             gh release delete "$TAG" --yes
           fi
 
-      - name: Publish prerelease from verified CI artifacts
+      - name: Publish release from verified CI artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
+          title="Siliang Engine $TAG (Experimental)"
+          options=(--prerelease)
+          if [[ "$TAG" == "v0.1.9" ]]; then
+            title="Siliang Engine $TAG"
+            options=()
+          fi
           gh release create "$TAG" \
             "release-assets/siliang-engine-$TAG-windows-x64-cpu.zip" \
             "release-assets/siliang-engine-$TAG-windows-x64-cuda-13.2.zip" \
             "release-assets/SHA256SUMS" \
             --verify-tag \
-            --title "Siliang Engine $TAG (Experimental)" \
+            --title "$title" \
             --notes-file "docs/releases/$TAG.md" \
-            --prerelease \
+            "${options[@]}" \
             --draft
 
           gh release edit "$TAG" --draft=false --verify-tag

@@ -117,6 +117,7 @@ extern "C" {
         uint32_t verbose;
         uint32_t memory_report;
         uint32_t mmap_prefetch;
+        uint64_t initial_commit_bytes; // 0 = full arena, otherwise commit this prefix initially
     };
 
     // The configure call deep-copies this descriptor and every referenced

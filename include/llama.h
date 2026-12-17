@@ -131,6 +131,19 @@ extern "C" {
         // layer before the next layer starts, so each layer's routed experts are loaded once per prompt
         // instead of once per ubatch. The residual stream of the whole prompt is kept in host memory.
         bool prefill_layer_major;
+        // Keep CPU cache copies after ordinary decode K promotion. Normal L2 eviction still applies.
+        bool decode_l2_retain;
+        // Skip CUDA expert rows assigned to CPU during hybrid decode.
+        bool hybrid_gpu_skip_cpu;
+        // Run prefill experts on the CPU, then freeze K after the configured warmup.
+        bool hybrid_activation_only;
+        // After K freezes, allow one pinned L2 miss per route through R.
+        bool hybrid_stream_miss;
+        // Windows host cache: reserve the whole L2 and commit the unpinned tail as used.
+        bool l2_lazy;
+        // Percentage of pinned misses assigned to CPU during a pinned-only warmup route.
+        uint32_t hybrid_pinned_cpu_pct;
+        uint32_t hybrid_activation_warmup;
     };
 
     // Slot-mapper output for a decode route slot that runs on CPU (hybrid decode).

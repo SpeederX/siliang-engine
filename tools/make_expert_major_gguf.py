@@ -107,6 +107,10 @@ def discover(g):
         complete = {L: d for L, d in layers.items() if len(d) == len(parts)}
         if not complete:
             continue
+        if len(complete) != len(layers):
+            raise SystemExit(f"incomplete MoE projections in layers {sorted(layers.keys() - complete.keys())}")
+        if max(complete) - min(complete) + 1 != len(complete):
+            raise SystemExit(f"MoE layer IDs must be contiguous, found {sorted(complete)}")
         n_experts = {v[1] for d in complete.values() for v in d.values()}
         if len(n_experts) != 1:
             raise SystemExit(f"inconsistent expert count across tensors: {n_experts}")
@@ -242,6 +246,8 @@ def main():
                          "ggml type id (for example a layer requantized to the majority schema); "
                          "the file holds the experts back to back in source order")
     a = ap.parse_args()
+    if a.verify and a.samples < 1:
+        ap.error("--verify needs at least one sample")
 
     if os.path.exists(a.dst) and not a.dry_run and not a.verify:
         raise SystemExit(f"refusing to overwrite existing {a.dst}")
@@ -382,10 +388,9 @@ def main():
         if key == "general.architecture":
             arch = str(bytes(fld.parts[fld.data[0]]), "utf-8")
     wr = GGUFWriter(a.dst, arch or "deepseek4", use_temp_file=False)
-    # 512 = volume logical sector. GGUF requires sequential tensor offsets, so
-    # declaring this alignment is what makes every packed region start on a
-    # sector boundary -- which direct I/O requires.
-    wr.add_key_value("general.alignment", 512, 4)
+    # Keep any wider source alignment and declare the exact value used below.
+    io_align = max(align, SECTOR)
+    wr.add_key_value("general.alignment", io_align, 4)
 
     copied = 0
     for key, fld in rd.fields.items():
@@ -442,10 +447,8 @@ def main():
 
     # ---- offsets: sequential, GGUF's only legal layout --------------------
     # gguf.cpp validates ti.offset == running sum of GGML_PAD(nbytes, alignment)
-    # and rejects anything else. Declaring general.alignment = 512 therefore
-    # gives every packed region a sector-aligned start for free, via the same
-    # sequential rule -- no custom offsets needed.
-    io_align = max(align, SECTOR)
+    # and rejects anything else. The declared power of two is at least one
+    # logical sector, so the sequential rule also satisfies direct I/O.
     def roundup(x, a): return ((x + a - 1) // a) * a
 
     offsets = {}
@@ -526,10 +529,8 @@ def main():
         if written % (1 << 30) < nbytes:
             print(f"  ... {written/1024**3:.1f} GiB", flush=True)
 
-    # The last layer may end before data_total if its region is the final one;
-    # make the file exactly as long as the directory claims.
-    fout.seek(data_start + data_total - 1)
-    fout.write(b"\0")
+    # Extend trailing padding without overwriting a tensor that ends at EOF.
+    fout.truncate(data_start + data_total)
     fout.flush()
     wr.close()
     fin.close()

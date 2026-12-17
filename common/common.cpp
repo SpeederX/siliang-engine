@@ -1860,6 +1860,16 @@ void common_memory::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) cons
     }
 }
 
+bool common_memory::seq_rm_or_clear(llama_seq_id seq_id, llama_pos p0, llama_pos p1) const {
+    if (llama_memory_seq_rm(llama_get_memory(ctx_tgt), seq_id, p0, p1) &&
+            (ctx_dft == nullptr || llama_memory_seq_rm(llama_get_memory(ctx_dft), seq_id, p0, p1))) {
+        return true;
+    }
+
+    seq_rm(seq_id, -1, -1);
+    return false;
+}
+
 void common_memory::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) const {
     common_context_seq_cp(ctx_tgt, seq_id_src, seq_id_dst, p0, p1);
     if (ctx_dft) {
@@ -2003,6 +2013,13 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.expert_cache.prefill_l2_retain = params.expert_cache.prefill_l2_retain;
     cparams.expert_cache.l1_k_decode = params.expert_cache.l1_k_decode;
     cparams.expert_cache.prefill_layer_major = params.expert_cache.prefill_layer_major;
+    cparams.expert_cache.decode_l2_retain = params.expert_cache.decode_l2_retain;
+    cparams.expert_cache.hybrid_gpu_skip_cpu = params.expert_cache.hybrid_gpu_skip_cpu;
+    cparams.expert_cache.hybrid_activation_only = params.expert_cache.hybrid_activation_only;
+    cparams.expert_cache.hybrid_stream_miss = params.expert_cache.hybrid_stream_miss;
+    cparams.expert_cache.l2_lazy = params.expert_cache.l2_lazy;
+    cparams.expert_cache.hybrid_pinned_cpu_pct = params.expert_cache.hybrid_pinned_cpu_pct;
+    cparams.expert_cache.hybrid_activation_warmup = params.expert_cache.hybrid_activation_warmup;
 
     cparams.type_k = params.cache_type_k;
     cparams.type_v = params.cache_type_v;

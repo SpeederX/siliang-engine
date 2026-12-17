@@ -967,6 +967,23 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
             "error: --expert-cache-hybrid and --expert-cache-hybrid-cost require --expert-cache-l1-k > 0 and "
             "--expert-cache-l2-mib > 0; CPU experts are served by L2\n");
     }
+    if (expert_cache.l2_lazy && (!expert_cache.l2_pinned_mib || !expert_cache.l2_mib)) {
+        throw std::invalid_argument("lazy L2 needs an L2 cache with a pinned prefix");
+    }
+    if (expert_cache.hybrid_pinned_cpu_pct && (!expert_cache.hybrid_activation_only || !expert_cache.l2_pinned_mib)) {
+        throw std::invalid_argument("pinned CPU percentage requires activation-only and pinned L2");
+    }
+    if (expert_cache.hybrid_stream_miss && (!expert_cache.hybrid_activation_only ||
+            !expert_cache.decode_l2_retain || !expert_cache.l2_pinned_mib)) {
+        throw std::invalid_argument("streaming a miss requires activation-only, decode L2 retention and pinned L2");
+    }
+    if ((expert_cache.hybrid_activation_only && (!expert_cache.hybrid || !expert_cache.hybrid_gpu_skip_cpu || expert_cache.demote_k_hot || expert_cache.l1_k_decode != 0)) ||
+        (expert_cache.hybrid_activation_warmup && !expert_cache.hybrid_activation_only)) {
+        throw std::invalid_argument("error: activation-only requires hybrid, GPU CPU-row skipping, no K demotion and no decode-tail extension\n");
+    }
+    if (expert_cache.hybrid_gpu_skip_cpu && !expert_cache.hybrid) {
+        throw std::invalid_argument("error: --expert-cache-hybrid-gpu-skip-cpu requires --expert-cache-hybrid\n");
+    }
     if (expert_cache.l2_pinned_mib != 0 &&
         (expert_cache.l1_k == 0 || expert_cache.l2_mib == 0 || expert_cache.l2_pinned_mib > expert_cache.l2_mib)) {
         throw std::invalid_argument(
@@ -975,6 +992,11 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
     if (expert_cache.prefill_l2_retain && (!expert_cache.prefill || expert_cache.l2_mib == 0)) {
         throw std::invalid_argument(
             "error: --expert-cache-prefill-l2-retain requires --expert-cache-prefill and --expert-cache-l2-mib > 0\n");
+    }
+    if (expert_cache.decode_l2_retain &&
+        (expert_cache.l1_k == 0 || expert_cache.l2_mib == 0 || expert_cache.demote_k_hot)) {
+        throw std::invalid_argument(
+            "error: --expert-cache-decode-l2-retain requires --expert-cache-l1-k > 0, --expert-cache-l2-mib > 0, and --demote-k-hot off\n");
     }
     if (expert_cache.prefill_layer_major && !expert_cache.prefill) {
         throw std::invalid_argument("error: --expert-cache-prefill-layer-major requires --expert-cache-prefill\n");
@@ -2964,6 +2986,67 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "with the slfu L2 policy so one prefill pass does not flush L2 (default: disabled)",
         [](common_params & params) {
             params.expert_cache.prefill_l2_retain = true;
+            params.expert_cache.tier_configured = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--expert-cache-decode-l2-retain"},
+        "decode keeps CPU cache copies after ordinary K promotion; normal L2 eviction still applies. "
+        "Requires --expert-cache, L1 K and L2, and --demote-k-hot off (default: disabled)",
+        [](common_params & params) {
+            params.expert_cache.decode_l2_retain = true;
+            params.expert_cache.tier_configured = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--expert-cache-hybrid-gpu-skip-cpu"},
+        "CUDA skips expert rows assigned to CPU during hybrid decode. Requires --expert-cache-hybrid "
+        "and a compatible CUDA backend; currently IQ2_XS and IQ4_NL only (default: disabled)",
+        [](common_params & params) {
+            params.expert_cache.hybrid_gpu_skip_cpu = true;
+            params.expert_cache.tier_configured = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--expert-cache-hybrid-activation-only"},
+        "CPU expert prefill, then freeze K and run misses on CPU unless streaming is explicitly enabled. "
+        "Requires hybrid, GPU CPU-row skipping, no K demotion and no decode-tail extension (experimental, default: disabled)",
+        [](common_params & params) {
+            params.expert_cache.hybrid_activation_only = true;
+            params.expert_cache.tier_configured = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--expert-cache-l2-lazy"},
+        "reserve L2 and commit the unpinned tail on first use (Windows, pinned prefix required)",
+        [](common_params & params) {
+            params.expert_cache.l2_lazy = true;
+            params.expert_cache.tier_configured = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--expert-cache-hybrid-pinned-cpu-pct"}, "PERCENT",
+        "CPU share for pinned-only warmup routes (1-100, default: use hybrid costs)",
+        [](common_params & params, int value) {
+            if (value < 1 || value > 100) throw std::invalid_argument("pinned CPU percentage must be in [1,100]");
+            params.expert_cache.hybrid_pinned_cpu_pct = static_cast<uint32_t>(value);
+            params.expert_cache.tier_configured = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--expert-cache-hybrid-stream-miss"},
+        "after K freezes, send at most one pinned L2 miss per layer through R (requires activation-only and decode L2 retention)",
+        [](common_params & params) {
+            params.expert_cache.hybrid_stream_miss = true;
+            params.expert_cache.tier_configured = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--expert-cache-hybrid-activation-warmup"}, "N",
+        "initial decode steps before freezing K (default: 0)",
+        [](common_params & params, int value) {
+            if (value < 0 || value > 1000000) throw std::invalid_argument("invalid activation-only warmup");
+            params.expert_cache.hybrid_activation_warmup = static_cast<uint32_t>(value);
             params.expert_cache.tier_configured = true;
         }
     ).set_examples({LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}));

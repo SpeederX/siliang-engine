@@ -12,7 +12,7 @@ large models can make better use of limited workstation memory.
 Its core workflow combines model-owned expert sources with a typed L2/L1 memory
 hierarchy. A bounded system-RAM L2 can serve out-of-core experts, while a CUDA
 L1 keeps K persistent experts plus R exchange slots and a bounded pinned P
-  elevator. The v0.1.8 DeepSeek4 path can also roll its architecture-specific
+  elevator. The DeepSeek4 path can also roll its architecture-specific
   FRONT set. Separately, the generic routed-MoE arena can, as an explicit
   experiment, reuse K for bounded prompt microbatches when the topology and
   layer-local capacity checks pass. The GPU retains router weights; only selected expert IDs enter
@@ -22,6 +22,13 @@ GPT-OSS; compatible stock MoE models can promote experts from their existing
 resident host tensors without allocating a redundant L2. v0.1.8 qualifies the
 arena for Qwen3.8 Flash Next as a local coding-agent backend on an 8 GB GPU and
 24 GB of RAM.
+
+Version 0.1.9 adds an opt-in hybrid decoder. It can keep a fixed set of
+experts on the GPU after warmup, let CPU workers handle the remaining experts
+and send one eligible miss per layer through a reusable GPU slot. Windows
+can also reserve L2 address space up front and commit memory as it is used.
+See the [release notes](docs/releases/v0.1.9.md) for tested profiles and
+limitations. Rebuild consumers of the C interfaces together with the libraries.
 
 The Siliang expert arena is supported on Windows today. The fork preserves the
 upstream backend architecture, and release CI also builds Linux CPU and macOS
@@ -225,14 +232,15 @@ builds the release packages on Windows. The downloadable artifacts are:
 - `SHA256SUMS`
 
 Actions retains the verified packages for 30 days. A `v*` tag runs the
-qualification CI. CI is the sole producer of Windows CPU/CUDA archives; when a
+qualification CI. CI is the sole producer of Windows CPU/CUDA archives. When a
 tag run completes successfully, it triggers the release publisher, which checks
 that the run built the tagged commit, verifies the checksums, and publishes those
-exact artifacts as a prerelease. The publisher remains manually dispatchable for
+exact artifacts. Version 0.1.9 is published as a regular release. Other tags
+retain the experimental prerelease designation. The publisher remains manually dispatchable for
 an existing tag whose CI run has already succeeded, without rebuilding the
 packages.
-For v0.1.8, see the [release notes](docs/releases/v0.1.8.md); results of
-earlier releases are in [`docs/HISTORICAL_RESULTS.md`](docs/HISTORICAL_RESULTS.md).
+See the [v0.1.9 notes](docs/releases/v0.1.9.md), [v0.1.8 notes](docs/releases/v0.1.8.md)
+and [historical results](docs/HISTORICAL_RESULTS.md).
 
 ## License
 

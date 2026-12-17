@@ -123,6 +123,29 @@ llama_context::llama_context(
     if (expert_cache.prefill && (!expert_cache.enabled || expert_cache.l1_k == 0)) {
         throw std::runtime_error("Siliang expert-cache prefill requires an enabled L1 K arena");
     }
+    if (expert_cache.decode_l2_retain &&
+        (!expert_cache.enabled || expert_cache.l1_k == 0 || expert_cache.l2_bytes == 0 || expert_cache.demote_k_hot)) {
+        throw std::runtime_error("Siliang decode L2 retention requires enabled L1 K and L2, and no K demotion");
+    }
+    if (expert_cache.l2_lazy && (!expert_cache.l2_pinned_bytes || !expert_cache.l2_bytes)) {
+        throw std::runtime_error("lazy L2 needs an L2 cache with a pinned prefix");
+    }
+    if (expert_cache.hybrid_pinned_cpu_pct > 100 || (expert_cache.hybrid_pinned_cpu_pct &&
+            (!expert_cache.hybrid_activation_only || !expert_cache.l2_pinned_bytes))) {
+        throw std::runtime_error("pinned CPU percentage requires activation-only, pinned L2 and a percentage up to 100");
+    }
+    if (expert_cache.hybrid_stream_miss && (!expert_cache.hybrid_activation_only ||
+            !expert_cache.decode_l2_retain || !expert_cache.l2_pinned_bytes)) {
+        throw std::runtime_error("streaming a miss requires activation-only, decode L2 retention and pinned L2");
+    }
+    if ((expert_cache.hybrid_activation_only && (!expert_cache.hybrid || !expert_cache.hybrid_gpu_skip_cpu || expert_cache.demote_k_hot)) ||
+        (expert_cache.hybrid_activation_warmup && !expert_cache.hybrid_activation_only)) {
+        throw std::runtime_error("activation-only decode requires hybrid, GPU CPU-row skipping and no K demotion");
+    }
+    if (expert_cache.hybrid_gpu_skip_cpu &&
+        (!expert_cache.enabled || !expert_cache.hybrid || expert_cache.l1_k == 0 || expert_cache.l2_bytes == 0)) {
+        throw std::runtime_error("Siliang GPU CPU-row skipping requires enabled hybrid K and L2");
+    }
     if (expert_cache.enabled) {
         const uint32_t top_k = hparams.n_expert_used_max();
         if ((expert_cache.l2_bytes == 0 && expert_cache.l1_k == 0) || top_k == 0) {
@@ -188,10 +211,11 @@ llama_context::llama_context(
             throw std::runtime_error(
                     "Siliang decode K requires bounded prefill, a value above L1 K, and no K demotion");
         }
-        LLAMA_LOG_INFO("%s: Siliang expert cache enabled: L2=%" PRIu64 " MiB K=%u R=%u P=%u roll=%d prefill=%d\n",
+        LLAMA_LOG_INFO("%s: Siliang expert cache enabled: L2=%" PRIu64 " MiB K=%u R=%u P=%u roll=%d prefill=%d decode_l2_retain=%d warmup=%u\n",
                 __func__, expert_cache.l2_bytes / (1024 * 1024), expert_cache.l1_k,
                 expert_cache.exchange_r, expert_cache.elevator_p, static_cast<int>(expert_cache.roll),
-                expert_cache.prefill ? 1 : 0);
+                expert_cache.prefill ? 1 : 0, expert_cache.decode_l2_retain ? 1 : 0,
+                expert_cache.hybrid_activation_warmup);
     }
 
     cparams.n_seq_max = std::max(1u, params.n_seq_max);
@@ -472,6 +496,7 @@ llama_context::llama_context(
             config.struct_size = sizeof(config);
             config.enabled = 1;
             config.capacity_mib = static_cast<uint32_t>(cparams.expert_cache.l2_bytes / (1024 * 1024));
+            config.initial_commit_bytes = cparams.expert_cache.l2_lazy ? cparams.expert_cache.l2_pinned_bytes : 0;
             switch (cparams.expert_cache.l2_policy) {
                 case LLAMA_SILIANG_EXPERT_CACHE_POLICY_LRU:
                     config.policy = GGML_SILIANGEM_CACHE_POLICY_LRU;
@@ -1560,6 +1585,9 @@ bool llama_context::siliang_moe_arena_bind(
     state.prefill_enabled = cparams.expert_cache.prefill;
     state.prefill_ubatch_cap = cparams.expert_cache.prefill ? cparams.n_ubatch : 1;
     state.hybrid_decode = cparams.expert_cache.hybrid;
+    state.hybrid_gpu_skip_cpu = cparams.expert_cache.hybrid_gpu_skip_cpu;
+    state.hybrid_activation_only = cparams.expert_cache.hybrid_activation_only;
+    state.hybrid_gpu_skip_logged.store(false, std::memory_order_relaxed);
     state.mapper = mapper;
     state.failure_query = failure_query;
     state.compute_wait_hook = nullptr;
@@ -1653,6 +1681,9 @@ void llama_context::siliang_moe_arena_clear() {
     state.top_k = 0;
     state.prefill_ubatch_cap = 1;
     state.prefill_enabled = false;
+    state.hybrid_gpu_skip_cpu = false;
+    state.hybrid_activation_only = false;
+    state.hybrid_gpu_skip_logged.store(false, std::memory_order_relaxed);
     state.mapper = nullptr;
     state.failure_query = nullptr;
     state.compute_wait_hook = nullptr;
@@ -5049,6 +5080,13 @@ llama_context_params llama_context_default_params() {
             /*.prefill_l2_retain      =*/ false,
             /*.l1_k_decode            =*/ 0,
             /*.prefill_layer_major    =*/ false,
+            /*.decode_l2_retain       =*/ false,
+            /*.hybrid_gpu_skip_cpu    =*/ false,
+            /*.hybrid_activation_only =*/ false,
+            /*.hybrid_stream_miss =*/ false,
+            /*.l2_lazy =*/ false,
+            /*.hybrid_pinned_cpu_pct  =*/ 0,
+            /*.hybrid_activation_warmup =*/ 0,
         },
     };
 

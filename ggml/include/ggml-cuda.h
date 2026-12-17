@@ -40,6 +40,9 @@ GGML_BACKEND_API void ggml_backend_cuda_get_device_memory(int device, size_t * f
 GGML_BACKEND_API bool ggml_backend_cuda_register_host_buffer(void * buffer, size_t size);
 GGML_BACKEND_API void ggml_backend_cuda_unregister_host_buffer(void * buffer);
 
+// Whether the single-token quantized expert path supports negative IDs as zero rows.
+GGML_BACKEND_API bool ggml_backend_cuda_siliang_mmvq_skip_supported(ggml_backend_t backend, enum ggml_type type);
+
 // Minimal CUDA synchronization and H2D bridge used by the Siliang MoE arena.
 // Stream and event handles are private to the CUDA backend and must not be mixed across devices.
 enum ggml_backend_cuda_siliang_status {

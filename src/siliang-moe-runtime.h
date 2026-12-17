@@ -413,9 +413,16 @@ public:
         return side != 0;
     }
 
-    cpu_share lookup(const route_classes & route) const {
+    cpu_share lookup(const route_classes & route, uint32_t pinned_cpu_pct = 0) const {
         if (side == 0 || route.pinned + route.l2 + route.miss + route.g >= side) {
             return {};
+        }
+        // A pinned-only warmup may choose a fixed CPU share. Other routes
+        // still use the table, including those with any forced GPU admission.
+        if (pinned_cpu_pct && pinned_cpu_pct <= 100 && !route.g && !route.l2 && !route.miss) {
+            cpu_share share;
+            share.pinned = static_cast<uint8_t>((route.pinned * pinned_cpu_pct + 50u) / 100u);
+            return share;
         }
         return entries[index(route)];
     }

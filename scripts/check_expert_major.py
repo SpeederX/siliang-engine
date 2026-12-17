@@ -124,8 +124,8 @@ def inspect_expert_major(path: Path) -> dict[str, object]:
             raise ValueError("siliangem.expert_major is absent or false")
 
         alignment = int(parsed.kv.get("general.alignment", 32))
-        if alignment != 512:
-            raise ValueError(f"general.alignment must be 512, found {alignment}")
+        if alignment < 512 or alignment & (alignment - 1):
+            raise ValueError(f"general.alignment must be a power of two of at least 512, found {alignment}")
 
         expert_count = int(parsed.kv.get("siliangem.n_experts", 0))
         if not 1 <= expert_count <= 65536:

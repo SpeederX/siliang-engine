@@ -46,6 +46,9 @@ struct llama_siliang_moe_arena_state {
     bool prefill_enabled = false;
     // decode routes may carry LLAMA_SILIANG_MOE_ARENA_CPU_ROUTE; the graph splits them to CPU
     bool hybrid_decode = false;
+    bool hybrid_gpu_skip_cpu = false;
+    bool hybrid_activation_only = false;
+    std::atomic<bool> hybrid_gpu_skip_logged {false};
     llama_siliang_moe_arena_slot_mapper mapper = nullptr;
     llama_siliang_moe_arena_failure_query failure_query = nullptr;
     llama_siliang_moe_arena_compute_wait_hook compute_wait_hook = nullptr;

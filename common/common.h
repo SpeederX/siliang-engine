@@ -503,6 +503,15 @@ struct common_params_expert_cache {
     uint32_t l1_k_decode = 0;
     // Layer-major bounded prefill (qwen4exp): load each layer's experts once per prompt.
     bool prefill_layer_major = false;
+    // Keep CPU cache copies after ordinary decode K promotion.
+    bool decode_l2_retain = false;
+    // CUDA skips the expert rows computed by the CPU branch.
+    bool hybrid_gpu_skip_cpu = false;
+    bool hybrid_activation_only = false;
+    bool hybrid_stream_miss = false;
+    bool l2_lazy = false;
+    uint32_t hybrid_pinned_cpu_pct = 0;
+    uint32_t hybrid_activation_warmup = 0;
 
     // Parser-only presence marker: explicit tier options require --expert-cache.
     bool tier_configured = false;
@@ -1084,6 +1093,8 @@ struct common_memory {
 
     // aborts execution on failure
     void seq_rm (llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
+    // Returns false and clears both contexts if removal is rejected. The caller must clear its prompt metadata.
+    bool seq_rm_or_clear(llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
     void seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos delta) const;
     void seq_cp (llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) const;
 };

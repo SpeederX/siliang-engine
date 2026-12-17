@@ -1,7 +1,9 @@
+#include "identity-order.h"
 #include "siliang-moe-runtime.h"
 
 #include "llama-impl.h"
 #include "llama-model.h"
+#include "llama-context.h"
 
 #include "ggml-alloc.h"
 #include "ggml-cpp.h"
@@ -14,13 +16,17 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -539,6 +545,7 @@ struct siliang_moe_runtime {
     // event of the map that issued the copy has completed.
     std::vector<std::pair<uint8_t *, size_t>> pinned_chunks;
     uint32_t pinned_slot_count = 0;
+    bool all_l2_pinned = false;
     std::vector<std::vector<uint32_t>> bank_leases;
     std::vector<std::vector<std::pair<int32_t, int32_t>>> bank_deferred_releases;
 
@@ -652,6 +659,7 @@ struct siliang_moe_runtime {
 
     runtime_metrics metrics;
     siliang_moe_hybrid::cost_table hybrid_costs;
+    bool identity_placement = false;
     route_stats_metrics route_stats_data;
     size_t route_stats_checkpoint_index = 0;
     std::atomic<int32_t> failure {0};
@@ -671,6 +679,51 @@ struct siliang_moe_runtime {
         prefill,
     };
     route_phase phase = route_phase::none;
+    bool activation_only_active = false;
+    uint64_t activation_decode_steps = 0;
+    uint64_t activation_routes = 0;
+    uint64_t activation_cpu_experts = 0;
+    uint64_t activation_gpu_experts = 0;
+    uint64_t activation_copy_attempts = 0;
+    bool quota_armed = false;
+    uint32_t miss_quota = 0;
+    uint64_t quota_streamed = 0;
+    uint64_t activation_h2d_ops_start = 0;
+    uint64_t activation_h2d_bytes_start = 0;
+    std::pair<uint64_t, uint64_t> activation_frozen_k = {};
+
+    std::pair<uint64_t, uint64_t> k_membership() const {
+        uint64_t count = 0;
+        uint64_t hash = 14695981039346656037ULL;
+        for (size_t key = 0; key < resident.size(); ++key) {
+            if (resident[key] < 0) continue;
+            ++count;
+            for (uint64_t word : {static_cast<uint64_t>(key), static_cast<uint64_t>(resident[key])}) {
+                for (unsigned byte = 0; byte < 8; ++byte) {
+                    hash = (hash ^ ((word >> (8 * byte)) & 255)) * 1099511628211ULL;
+                }
+            }
+        }
+        return {count, hash};
+    }
+
+    void print_activation_summary(const char * reason) const {
+        if (!activation_only_active) return;
+        const auto current = k_membership();
+        LLAMA_LOG_INFO("siliang_moe_runtime: activation_only reason=%s routes=%" PRIu64
+                " cpu_experts=%" PRIu64 " gpu_K_experts=%" PRIu64
+                " weight_h2d_ops=%" PRIu64 " weight_h2d_bytes=%" PRIu64
+                " weight_copy_attempts=%" PRIu64 " K_entries=%" PRIu64
+                " K_fingerprint=%016" PRIx64 " frozen_K_unchanged=%d failure=%d\n",
+                reason, activation_routes, activation_cpu_experts, activation_gpu_experts,
+                metrics.h2d_ops - activation_h2d_ops_start, metrics.h2d_bytes - activation_h2d_bytes_start,
+                activation_copy_attempts, current.first, current.second,
+                current == activation_frozen_k ? 1 : 0, failure.load(std::memory_order_acquire));
+        if (params.hybrid_stream_miss) {
+            LLAMA_LOG_INFO("siliang_quota: final dose=%u armed=%d streamed=%" PRIu64
+                    "\n", miss_quota, quota_armed, quota_streamed);
+        }
+    }
 
     void transition_worker_loop() {
         for (;;) {
@@ -705,6 +758,19 @@ struct siliang_moe_runtime {
             if (error == 0 && (!cpu_wait || !cpu_wait(cpu))) {
                 error = SILIANG_RUNTIME_FAILURE_L2;
                 error_stage = "quiesce";
+            }
+
+            // transition_event follows every pending H2D on copy_stream. The next
+            // map joins this job before it can reuse a staging bank. Drop the
+            // completed DMA leases before releasing any promoted candidate.
+            if (error == 0) {
+                for (auto & leases : bank_leases) {
+                    if (!return_completed_leases(leases)) {
+                        error = SILIANG_RUNTIME_FAILURE_L2;
+                        error_stage = "candidate-unlease";
+                        break;
+                    }
+                }
             }
 
             if (error == 0) {
@@ -815,14 +881,14 @@ struct siliang_moe_runtime {
         if (copy_stream && cuda_stream_synchronize) {
             (void) cuda_stream_synchronize(copy_stream);
         }
-        for (size_t bank = 0; bank < bank_leases.size(); ++bank) {
-            return_bank_leases(bank);
-        }
-        unregister_pinned_l2();
         if (!pending_transitions.empty()) {
             (void) finalize_pending_transitions();
         }
         stop_transition_worker();
+        for (size_t bank = 0; bank < bank_leases.size(); ++bank) {
+            return_bank_leases(bank);
+        }
+        unregister_pinned_l2();
         if (bound && ctx) {
             llama_siliang_moe_arena_clear(ctx);
             bound = false;
@@ -894,6 +960,8 @@ struct siliang_moe_runtime {
     }
 
     bool initialize() {
+        identity_placement = params.hybrid_activation_only;
+        miss_quota = params.hybrid_stream_miss ? 1u : 0u;
         if (!model || !ctx || !params.enabled || params.l1_k == 0 || params.exchange_r == 0 ||
             params.elevator_p == 0 || !llama_siliang_moe_arena_get_model_info(model, &model_info)) {
             return fail(SILIANG_RUNTIME_FAILURE_INIT, "invalid model or K/R/P configuration");
@@ -911,6 +979,16 @@ struct siliang_moe_runtime {
         }
         if ((!params.admit_k_cold || params.demote_k_hot) && params.l2_bytes == 0) {
             return fail(SILIANG_RUNTIME_FAILURE_INIT, "SLFU cold-admission/demotion controls require L2");
+        }
+        if (params.decode_l2_retain && (params.l2_bytes == 0 || params.demote_k_hot)) {
+            return fail(SILIANG_RUNTIME_FAILURE_INIT, "decode L2 retention requires L2 and no K demotion");
+        }
+        if ((params.hybrid_activation_only && (!params.hybrid || !params.hybrid_gpu_skip_cpu || params.demote_k_hot || params.l1_k_decode != 0)) ||
+            (params.hybrid_activation_warmup && !params.hybrid_activation_only)) {
+            return fail(SILIANG_RUNTIME_FAILURE_INIT, "activation-only requires hybrid, GPU CPU-row skipping, no K demotion and no decode-tail extension");
+        }
+        if (params.hybrid_gpu_skip_cpu && !params.hybrid) {
+            return fail(SILIANG_RUNTIME_FAILURE_INIT, "GPU CPU-row skipping requires hybrid decode");
         }
         const uint32_t route_width = static_cast<uint32_t>(model_info.top_k);
         if (params.route_stats) {
@@ -955,6 +1033,25 @@ struct siliang_moe_runtime {
         }
         if (!load_cuda_procs()) {
             return fail(SILIANG_RUNTIME_FAILURE_INIT, "CUDA registry bridge is incomplete");
+        }
+        if (params.hybrid_gpu_skip_cpu) {
+            const auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(cuda));
+            bool (*supported)(ggml_backend_t, enum ggml_type) = nullptr;
+            if (!load_proc(reg, "ggml_backend_cuda_siliang_mmvq_skip_supported", supported)) {
+                return fail(SILIANG_RUNTIME_FAILURE_INIT, "GPU CPU-row skipping requires the matching CUDA backend");
+            }
+            for (int32_t layer = 0; layer < model_info.layer_count; ++layer) {
+                llama_siliang_moe_arena_layer_info info = {};
+                if (!llama_siliang_moe_arena_get_layer_info(model, layer, &info)) {
+                    continue;
+                }
+                for (uint32_t part = 0; part < info.part_count; ++part) {
+                    if (!supported(cuda, info.parts[part].type)) {
+                        return fail(SILIANG_RUNTIME_FAILURE_INIT, "GPU CPU-row skipping does not support this CUDA expert type");
+                    }
+                }
+            }
+            LLAMA_LOG_INFO("siliang_moe_runtime: GPU CPU-row skip armed=1 backend_capability=1 single_token=1\n");
         }
         if (k_ext != 0 && !load_cuda_vmm_procs()) {
             return fail(SILIANG_RUNTIME_FAILURE_INIT, "decode K requires the CUDA VMM bridge");
@@ -1118,7 +1215,7 @@ struct siliang_moe_runtime {
         LLAMA_LOG_INFO(
                 "siliang_moe_runtime: armed %s arena layers=%zu/%d schemas=%zu layout=%s experts=%d top_k=%d "
                 "K=%u R=%u P=%u policy=%s source=%s transport=private-stream-staged prefill_cap=%u "
-                "prefill_residency=%s arena=%zu MiB pinned=%zu MiB\n",
+                "prefill_residency=%s arena=%zu MiB pinned=%zu MiB decode_l2_retain=%d pinned_cpu_pct=%u\n",
                 params.prefill ? "decode+bounded-prefill" : "decode-only",
                 managed_layers.size(), model_info.routed_layer_count, schemas.size(), banked ? "banked-balanced" : "global",
                 model_info.expert_count, model_info.top_k,
@@ -1127,7 +1224,8 @@ struct siliang_moe_runtime {
                 params.prefill ? prefill_ubatch_cap : 1,
                 params.prefill ? "K-transient-R-decode-only" : "decode-policy",
                 arena_bytes / (1024 * 1024),
-                ggml_backend_buffer_get_size(staging_buffer.get()) / (1024 * 1024));
+                ggml_backend_buffer_get_size(staging_buffer.get()) / (1024 * 1024), params.decode_l2_retain ? 1 : 0,
+                params.hybrid_pinned_cpu_pct);
         for (size_t schema_index = 0; schema_index < schemas.size(); ++schema_index) {
             size_t layer_count = 0;
             for (int32_t layer : managed_layers) {
@@ -1987,6 +2085,7 @@ struct siliang_moe_runtime {
         metrics.pin_warmup_ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - warmup_start).count());
         pinned_slot_count = static_cast<uint32_t>(wanted_slots);
+        all_l2_pinned = pinned_slot_count == slot_count;
         metrics.pinned_slots_armed = pinned_slot_count;
         LLAMA_LOG_INFO("siliang_moe_runtime: pinned L2 slots=%u/%u (%zu MiB) chunks=%zu register=%.1f ms warmup=%.1f ms; "
                        "decode and prefill copies of these slots skip P\n",
@@ -2001,6 +2100,19 @@ struct siliang_moe_runtime {
         }
         pinned_chunks.clear();
         pinned_slot_count = 0;
+        all_l2_pinned = false;
+    }
+
+    // Both paths own the bank exclusively and have observed its copy fence.
+    bool return_completed_leases(std::vector<uint32_t> & leases) {
+        while (!leases.empty()) {
+            if (!cpu_unlease(cpu, leases.back())) {
+                return false;
+            }
+            leases.pop_back();
+            ++metrics.lease_returns;
+        }
+        return true;
     }
 
     // Only after every copy recorded under this bank has completed.
@@ -2008,12 +2120,10 @@ struct siliang_moe_runtime {
         if (bank >= bank_leases.size()) {
             return;
         }
-        for (uint32_t slot : bank_leases[bank]) {
-            if (cpu_unlease(cpu, slot)) {
-                ++metrics.lease_returns;
-            }
+        if (!return_completed_leases(bank_leases[bank])) {
+            fail(SILIANG_RUNTIME_FAILURE_L2, "completed L2 lease return failed");
+            return;
         }
-        bank_leases[bank].clear();
         for (const auto & release : bank_deferred_releases[bank]) {
             uint32_t released_slot = 0;
             if (cpu_release(cpu, static_cast<uint32_t>(release.first), static_cast<uint32_t>(release.second),
@@ -2429,7 +2539,14 @@ struct siliang_moe_runtime {
 
     bool copy_expert(
             int32_t layer, int32_t expert, int32_t physical, size_t staging_lane, bool release_l2,
-            bool direct = false) {
+            bool direct = false, bool frozen_exchange = false) {
+        if (params.hybrid_activation_only && (activation_only_active || phase == route_phase::prefill)) {
+            ++activation_copy_attempts;
+            if (!frozen_exchange || !quota_armed || miss_quota == 0 || phase != route_phase::decode ||
+                    !activation_only_active || !direct || release_l2) {
+                return fail(SILIANG_RUNTIME_FAILURE_H2D, "unapproved frozen route expert-weight H2D");
+            }
+        }
         auto & descriptor = layers[static_cast<size_t>(layer)];
         if (direct && l2_enabled && pinned_l2_slot(layer, expert)) {
             // straight from the registered L2 slot; the lease holds it until this bank's event completes
@@ -2464,6 +2581,9 @@ struct siliang_moe_runtime {
             }
             ++metrics.direct_experts;
             return true;
+        }
+        if (frozen_exchange) {
+            return fail(SILIANG_RUNTIME_FAILURE_H2D, "frozen exchange requires a registered L2 slot");
         }
         if (direct && pinned_slot_count != 0) {
             ++metrics.direct_fallbacks;
@@ -2844,11 +2964,21 @@ struct siliang_moe_runtime {
         if (phase == next) {
             return;
         }
+        if (params.hybrid_activation_only && next == route_phase::prefill) {
+            fail(SILIANG_RUNTIME_FAILURE_ROUTE, "activation-only prefill escaped the CPU graph");
+            return;
+        }
         if (phase == route_phase::prefill) {
             close_prefill_pass("phase-change");
         }
         if (phase == route_phase::decode) {
+            print_activation_summary("phase-change");
             close_decode_stretch();
+        }
+        if (next == route_phase::prefill && !params.hybrid_activation_only) {
+            activation_only_active = false;
+            activation_decode_steps = 0;
+            activation_routes = activation_cpu_experts = activation_gpu_experts = activation_copy_attempts = 0;
         }
         if (next == route_phase::decode && params.route_stats) {
             decode_open = true;
@@ -2909,6 +3039,7 @@ struct siliang_moe_runtime {
         // Capacity and route validation are complete before the phase transition
         // invalidates any persistent decode mapping.
         enter_phase(route_phase::prefill);
+        if (failure.load(std::memory_order_acquire) != 0) return false;
         if (!managed_layers.empty() && layer == managed_layers.front()) {
             open_prefill_pass(count / static_cast<size_t>(model_info.top_k));
         }
@@ -3312,6 +3443,10 @@ struct siliang_moe_runtime {
         return true;
     }
 
+    std::vector<size_t> placement_order(const std::vector<int64_t> & keys) const {
+        return identity_placement ? siliang_identity_order::order(keys) : std::vector<size_t>{};
+    }
+
     // Same decision the route loop makes for a non-resident expert, without
     // changing slot state or rejection counters.
     bool predict_k_admission(int32_t layer, int64_t key, bool in_l2, const std::vector<int64_t> & route_keys) {
@@ -3327,6 +3462,52 @@ struct siliang_moe_runtime {
         metrics.k_rejections = rejections;
         --frequencies[static_cast<size_t>(key)];
         return admit && slot >= 0;
+    }
+
+    void freeze_activation_only() {
+        activation_only_active = true;
+        if (params.hybrid_stream_miss) {
+            quota_armed = true;
+            LLAMA_LOG_INFO("siliang_quota: server armed dose=1 source=pinned-L2 order=router\n");
+        }
+        activation_frozen_k = k_membership();
+        activation_h2d_ops_start = metrics.h2d_ops;
+        activation_h2d_bytes_start = metrics.h2d_bytes;
+        LLAMA_LOG_INFO("siliang_moe_runtime: activation_only reason=freeze warmup_steps=%u decode_step=%" PRIu64
+                " K_entries=%" PRIu64 " K_fingerprint=%016" PRIx64 " LUT_bypassed=1\n",
+                params.hybrid_activation_warmup, activation_decode_steps,
+                activation_frozen_k.first, activation_frozen_k.second);
+    }
+
+    void plan_activation_only_route(
+            int32_t layer, const int32_t * logical, const std::vector<int64_t> & route_keys,
+            std::vector<uint8_t> & cpu_route, uint32_t & cpu_l2, uint32_t & cpu_miss) {
+        cpu_route.assign(route_keys.size(), 0);
+        cpu_l2 = cpu_miss = 0;
+        uint32_t selected = 0;
+        for (size_t index = 0; index < route_keys.size(); ++index) {
+            if (resident[static_cast<size_t>(route_keys[index])] >= 0) {
+                ++activation_gpu_experts;
+                continue;
+            }
+            // With a fully registered LRU/LFU arena, prepare_l2 also places
+            // cold misses in pinned storage. Preserve the same router rank
+            // regardless of the previous request's cache history.
+            const bool can_prepare = all_l2_pinned &&
+                    (params.l2_policy == LLAMA_SILIANG_EXPERT_CACHE_POLICY_LRU ||
+                     params.l2_policy == LLAMA_SILIANG_EXPERT_CACHE_POLICY_LFU);
+            if (quota_armed && selected < miss_quota &&
+                    (!params.hybrid_stream_miss || can_prepare || pinned_l2_slot(layer, logical[index]))) {
+                ++selected;
+                continue;
+            }
+            cpu_route[index] = 1;
+            ++activation_cpu_experts;
+            const int location = cpu_location(cpu, static_cast<uint32_t>(layer), static_cast<uint32_t>(logical[index]));
+            if (location == GGML_SILIANGEM_EXPERT_LOCATION_RESIDENT || location == GGML_SILIANGEM_EXPERT_LOCATION_TRANSIENT) ++cpu_l2;
+            else ++cpu_miss;
+        }
+        ++activation_routes;
     }
 
     // Decode only. Marks the bypass experts that run on CPU from L2. Predicted
@@ -3351,7 +3532,9 @@ struct siliang_moe_runtime {
         std::vector<uint8_t> candidate_in_l2(count, 0);
         uint32_t forced_gpu = 0;
         bool gpu_slot = false;
-        for (size_t index = 0; index < count; ++index) {
+        const auto candidate_order = placement_order(route_keys);
+        for (size_t ordinal = 0; ordinal < count; ++ordinal) {
+            const size_t index = identity_placement ? candidate_order[ordinal] : ordinal;
             const int64_t key = route_keys[index];
             if (resident[static_cast<size_t>(key)] >= 0) {
                 gpu_slot = true;
@@ -3379,7 +3562,7 @@ struct siliang_moe_runtime {
         route.l2 = static_cast<uint32_t>(l2_candidates.size());
         route.miss = static_cast<uint32_t>(miss_candidates.size());
         route.g = forced_gpu;
-        const auto share = hybrid_costs.lookup(route);
+        const auto share = hybrid_costs.lookup(route, params.hybrid_pinned_cpu_pct);
         for (size_t taken = 0; taken < share.pinned && taken < pinned_candidates.size(); ++taken) {
             cpu_route[pinned_candidates[pinned_candidates.size() - 1 - taken]] = 1;
         }
@@ -3399,7 +3582,7 @@ struct siliang_moe_runtime {
         }
         if (!gpu_slot) {
             // the highest-ranked expert anchors the GPU branch
-            cpu_route[0] = 0;
+            cpu_route[identity_placement ? candidate_order.front() : 0] = 0;
             ++metrics.hybrid_gpu_anchors;
         }
         for (size_t index = 0; index < count; ++index) {
@@ -3479,11 +3662,20 @@ struct siliang_moe_runtime {
         if (k_ext_active && layer == managed_layers.front()) {
             check_decode_extension();
         }
+        if (params.hybrid_activation_only) {
+            if (layer == managed_layers.front()) ++activation_decode_steps;
+            // A single-token prefill tail may enter decode before layer zero.
+            if (!activation_only_active && (params.hybrid_activation_warmup == 0 || activation_decode_steps > params.hybrid_activation_warmup)) {
+                freeze_activation_only();
+            }
+        }
         const auto host_start = std::chrono::steady_clock::now();
         std::vector<uint8_t> cpu_route(count, 0);
         uint32_t hybrid_cpu_l2 = 0;
         uint32_t hybrid_cpu_miss = 0;
-        if (params.hybrid) {
+        if (activation_only_active) {
+            plan_activation_only_route(layer, logical, route_keys, cpu_route, hybrid_cpu_l2, hybrid_cpu_miss);
+        } else if (params.hybrid) {
             plan_hybrid_route(layer, logical, route_keys, cpu_route, hybrid_cpu_l2, hybrid_cpu_miss);
         }
         needed.clear();
@@ -3504,6 +3696,7 @@ struct siliang_moe_runtime {
 
         bool copied = false;
         bool exchange_used = false;
+        int32_t streamed_rank = -1;
         size_t exchange_bank = exchange_release_events.size();
         size_t exchange_lane = 0;
         size_t staging_lane = 0;
@@ -3514,7 +3707,9 @@ struct siliang_moe_runtime {
         bool k_reuse_fenced = false;
         std::vector<int64_t> policy_protected_keys = route_keys;
         std::vector<char> verify_kind(params.verify ? count : 0, 'R');
-        for (size_t index = 0; index < count; ++index) {
+        const auto admission_order = placement_order(route_keys);
+        for (size_t ordinal = 0; ordinal < count; ++ordinal) {
+            const size_t index = identity_placement ? admission_order[ordinal] : ordinal;
             const int64_t key = route_keys[index];
             if (frequencies[static_cast<size_t>(key)] == std::numeric_limits<uint64_t>::max()) {
                 return fail(SILIANG_RUNTIME_FAILURE_ROUTE, "frequency counter overflow");
@@ -3556,7 +3751,12 @@ struct siliang_moe_runtime {
                 return fail(SILIANG_RUNTIME_FAILURE_L2, "prepared L2 expert has no resident or transient location");
             }
             bool admit = true;
-            if (params.l1_policy == LLAMA_SILIANG_EXPERT_CACHE_POLICY_CUMULATIVE_LFU_ADMISSION &&
+            if (activation_only_active) {
+                if (!quota_armed || exchange_lane >= miss_quota || !l2_persistent) {
+                    return fail(SILIANG_RUNTIME_FAILURE_ROUTE, "frozen exchange quota or pinned residency violated");
+                }
+                admit = false;
+            } else if (params.l1_policy == LLAMA_SILIANG_EXPERT_CACHE_POLICY_CUMULATIVE_LFU_ADMISSION &&
                 !params.admit_k_cold && was_cold) {
                 admit = false;
                 slot = -1;
@@ -3575,8 +3775,18 @@ struct siliang_moe_runtime {
                 if (exchange_physical < 0) {
                     return fail(SILIANG_RUNTIME_FAILURE_ROUTE, "R bypass has no valid schema-bank translation");
                 }
-                if (!copy_expert(layer, logical[index], exchange_physical, staging_lane++, false, true)) {
+                if (!copy_expert(layer, logical[index], exchange_physical, staging_lane++, false, true, activation_only_active)) {
                     return false;
+                }
+                if (activation_only_active) {
+                    // Router rank is independent of the physical exchange lane.
+                    if (streamed_rank < 0 || static_cast<int32_t>(index) < streamed_rank) {
+                        streamed_rank = static_cast<int32_t>(index);
+                    }
+                    ++quota_streamed;
+                    if (params.hybrid_stream_miss && quota_streamed == 1) {
+                        LLAMA_LOG_INFO("siliang_quota: first streamed miss layer=%d expert=%d\n", layer, logical[index]);
+                    }
                 }
                 physical[index] = exchange_physical;
                 ++exchange_lane;
@@ -3655,7 +3865,7 @@ struct siliang_moe_runtime {
                 // an extra decode K slot is dropped at the next prefill: keeping its L2 copy measured 8.9 vs
                 // 7.0 tok/s (uncached 10% vs 16%) against releasing it like a base K admission
                 !copy_expert(layer, logical[index], admission_physical, staging_lane++,
-                        l2_persistent && admission_physical >= static_cast<int32_t>(k_ext), true)) {
+                        !params.decode_l2_retain && l2_persistent && admission_physical >= static_cast<int32_t>(k_ext), true)) {
                 return false;
             }
             metrics.k_ext_admissions += admission_physical < static_cast<int32_t>(k_ext);
@@ -3682,6 +3892,14 @@ struct siliang_moe_runtime {
             ++route_admissions;
         }
 
+        if (activation_only_active && copied && (streamed_rank < 0 || !exchange_used || route_admissions != 0)) {
+            return fail(SILIANG_RUNTIME_FAILURE_H2D, "frozen decode copy outside the authorized exchange slot");
+        }
+        if (params.hybrid_activation_only && !activation_only_active &&
+            params.hybrid_activation_warmup > 0 && activation_decode_steps >= params.hybrid_activation_warmup &&
+            layer == managed_layers.back()) {
+            freeze_activation_only();
+        }
         if (exchange_used) {
             exchange_bank_used[exchange_bank] = 1;
         }
@@ -3987,6 +4205,7 @@ struct siliang_moe_runtime {
                            " skipped=%" PRIu64 "\n",
                     metrics.verify_entries, metrics.verify_windows, metrics.verify_mismatches, metrics.verify_skipped);
         }
+        print_activation_summary("final");
         print_route_stats();
         if (metrics.prefill_bitmap_sweeps != 0 || metrics.prefill_bitmap_incomplete != 0) {
             const double coverage = metrics.prefill_bitmap_needed == 0 ? 0.0 :

@@ -20,6 +20,7 @@ GGML_TYPES = {
     29: ("IQ1_M", 256, 56), 30: ("BF16", 1, 2),
     34: ("TQ1_0", 256, 54), 35: ("TQ2_0", 256, 66),
     39: ("MXFP4", 32, 17),
+    40: ("NVFP4", 64, 36), 41: ("Q1_0", 128, 18), 42: ("Q2_0", 64, 18),
 }
 
 _FIXED = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i",
@@ -40,7 +41,12 @@ class GGUF:
         self.path = path
         self.kv = {}
         self.tensors = {}
-        self._parse()
+        try:
+            self._parse()
+        except Exception:
+            if hasattr(self, "f"):
+                self.f.close()
+            raise
 
     def _parse(self):
         f = open(self.path, "rb")
@@ -88,11 +94,15 @@ class GGUF:
 
         # Data section starts after the header, aligned up.
         align = self.kv.get("general.alignment", 32)
+        if not isinstance(align, int) or align <= 0 or align & (align - 1):
+            raise ValueError(f"general.alignment must be a positive power of two, found {align}")
         pos = f.tell()
         self.data_start = (pos + align - 1) // align * align
 
         for t in raw:
-            name, blk, bb = GGML_TYPES.get(t.type_id, (f"T{t.type_id}", 1, 4))
+            if t.type_id not in GGML_TYPES:
+                raise ValueError(f"{t.name}: unknown GGML type {t.type_id}")
+            name, blk, bb = GGML_TYPES[t.type_id]
             t.type = name
             n = 1
             for d in t.dims:

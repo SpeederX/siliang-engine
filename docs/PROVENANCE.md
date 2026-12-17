@@ -26,51 +26,60 @@ canonical engine-only delta from the pinned upstream base.
 
 | Identity | Value |
 | --- | --- |
-| SHA-256 | `E17AF8BD6A38BCC4CFEF09A934EC719B4050A8815D76285325D6B0359B6DCD68` |
-| Git blob | `a5f5c67474591f22250cfc1d3ca1fa62c4f4f020` |
+| SHA-256 | `DA333C5B2750FAEA73CEBC032009D795EACF437A32A032C6FE29383324D5CCFE` |
+| Git blob | `e7114fc6e1095f24847bec590b1f52c782f96eaa` |
 
 The patch uses full Git object IDs and LF line endings. It contains exactly
-**15,119 insertions and 266 deletions** across 50 paths.
+**16,113 insertions and 272 deletions** across 60 paths.
 
 ## Engine delta
 
-The v0.1.8 engine boundary covers the shared typed argument and context
+The v0.1.9 engine boundary covers the shared typed argument and context
 configuration, CPU/CUDA backend transfer hooks, the ggml plan-size query, the
 CUDA decode tail buffer and deterministic top-k, model-owned expert sources,
 the generic K/R/P runtime, the DeepSeek4 FRONT slab, the batch splitter, KV and
 recurrent memory replay for layer-major prefill and in-batch checkpoints, the
-qwen4exp layer-range graph, graph and server error propagation, the C++ argument-parser contract test, and the focused bounded-
-prefill/bitmap test. Product documentation,
+qwen4exp layer-range graph, graph and server error propagation, the fixed
+expert set and streamed miss scheduler, CPU expert fusion, GPU row masking,
+incremental L2 commitment, prompt rollback, GGUF array handling, and their
+engine tests. Product documentation,
 release workflows, PowerShell helpers, and Python product-contract tests are
 maintained in the fork but are deliberately excluded from the canonical engine
 patch.
 
 | Path | Base Git blob | Siliang Git blob |
 | --- | --- | --- |
-| `common/arg.cpp` | `63e342776d549b6abaf9c4aef5543a729e6dfd97` | `99fba78ea8e1c06c42bd2aa8d4c2f48becfc0e4a` |
-| `common/common.cpp` | `364688ef466dab454e278e4e7c8f85864e39f432` | `e71da00dae2766a165ecdf9fbcccaef01448ef74` |
-| `common/common.h` | `9194d3dcb650a37c10dade1f10b7f1430936db9c` | `7bc8a90dc6a2abb359a3cfe84cad262396b6795f` |
+| `common/arg.cpp` | `63e342776d549b6abaf9c4aef5543a729e6dfd97` | `4c802eeadd9490521f74b94aa9b5e3bd6d47150d` |
+| `common/common.cpp` | `364688ef466dab454e278e4e7c8f85864e39f432` | `bb9fa052763cf64aa50fab733847668ad4ac77cc` |
+| `common/common.h` | `9194d3dcb650a37c10dade1f10b7f1430936db9c` | `abbed473c178a1e621d581a2f59d003b7e83c393` |
 | `common/speculative.cpp` | `6fdfa4dc33f0514462f8e8d40cdf093a0029a73e` | `2eb9ce9c722052ef40fdc986e4687ac1354473aa` |
 | `ggml/include/ggml-alloc.h` | `a7926a21a9a20f37a4b75cf19fbca5d8d88b7779` | `aa704df1748a76cc20242817bf2abe28c50eeb70` |
 | `ggml/include/ggml-backend.h` | `cc3f8cd36e3549c4f3ed3d6ad5f6b577af4b837b` | `7a74515c6df84c85157967e882840c50ff19a4cc` |
-| `ggml/include/ggml-cpu.h` | `dc6453c6eaa16667f720f987659ad42d03a403a2` | `d138f1f5ad8bb6cd216f1155989648712a14d38e` |
-| `ggml/include/ggml-cuda.h` | `1cd81eeaebcdf4abcd46c87ba1a9a46e275aa12b` | `ce2e5aee685b23a6ecc8c912969b43c352e6389d` |
+| `ggml/include/ggml-cpu.h` | `dc6453c6eaa16667f720f987659ad42d03a403a2` | `0a0101b047d6a053b0dbc639feba7d8b076f89da` |
+| `ggml/include/ggml-cuda.h` | `1cd81eeaebcdf4abcd46c87ba1a9a46e275aa12b` | `665561b7788bfa9f49c3bec47b13f90904e6e91c` |
+| `ggml/include/ggml.h` | `224bdef927ac90bfa07ee39db3247b7bac4f14ec` | `ecf36c344ef1fc7fa5202ad13c53bbeb2897f2d4` |
 | `ggml/src/ggml-alloc.c` | `a71838eafc69d1cab66dfb87885690a6e1e464d0` | `7d73bf15df2849ed07b3b370729ffc33874d606e` |
 | `ggml/src/ggml-backend.cpp` | `20bf965017e31338f579c1d8d1a64b0ab56c78ee` | `221e903a33d8b40d1ea5399a0f2c2d52846abf4b` |
 | `ggml/src/ggml-cpu/ggml-cpu-impl.h` | `5dd9ec8e628acad32537e87eccfdeb01c1c1dc46` | `747ca497185a82b1d9960f033e077fb0081f2e94` |
-| `ggml/src/ggml-cpu/ggml-cpu.c` | `8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7` | `e69f8787edf331dd8ed243df304711105e98c200` |
-| `ggml/src/ggml-cpu/ggml-cpu.cpp` | `1df0f2bb926894eba96beef691ff2bf520ab70b3` | `7d9ef8cc749e2618c598032f3844eb24fad7c4fb` |
-| `ggml/src/ggml-cpu/siliangem_moe_cache.h` | absent | `749c822367ec5a820c9f0c1dfd88c47400d9a0aa` |
-| `ggml/src/ggml-cuda/ggml-cuda.cu` | `e76ff3128fddd7bf248e16b8469d27c2f441b8e1` | `a27e493276bc405253355a748f41fdec9890c914` |
+| `ggml/src/ggml-cpu/ggml-cpu.c` | `8bb0ff7bc3366be957dd20aba3fbe0f50dd249d7` | `2a50043c38484b5b6be0839e2c3df7c506fe6dc5` |
+| `ggml/src/ggml-cpu/ggml-cpu.cpp` | `1df0f2bb926894eba96beef691ff2bf520ab70b3` | `f7a012436adec139d941dc66b8a3da0e8510ec9c` |
+| `ggml/src/ggml-cpu/siliang-moe-ffn.inc` | absent | `ce9d9505ab1a98675c95c9485df32403b8a91e10` |
+| `ggml/src/ggml-cpu/siliangem_moe_cache.h` | absent | `2208e7ac8b61d822ccb8b87de1de7755c4f77393` |
+| `ggml/src/ggml-cuda/ggml-cuda.cu` | `e76ff3128fddd7bf248e16b8469d27c2f441b8e1` | `a93561131bb15bdfed5d354020018d09304669e9` |
+| `ggml/src/ggml-cuda/mmvq.cu` | `a85155360a7ba48014bf8a450fc3a35bafd2aa1d` | `2e2c1027e913718570c892bcb0a472476dce7521` |
 | `ggml/src/ggml-cuda/top-k.cu` | `c7a0c831788df8547ffd86c8a68e6d53aff61130` | `af47a8172298ca3f0e9746b06b9dd42776d93201` |
-| `include/llama.h` | `1805ed0559f92a818dfe951b012608ee2be3115c` | `601fcd1eac17ce398073a00cc83ff856dd6f17dd` |
+| `ggml/src/ggml.c` | `cdc10a75970fe753ea50552158129d411b39d478` | `263b05ee728a7da74ace23c455dac8ec75c5893b` |
+| `gguf-py/gguf/gguf_reader.py` | `bf3e083800b01c822989c096f0d875dc750ab022` | `d392ca6780259293f18861154b7496b279038b28` |
+| `gguf-py/gguf/gguf_writer.py` | `cf7b367e520ee3af1f3b056c262de93b66318e50` | `cf4ec2eff46b0f647e066a5760f5e32918011e63` |
+| `include/llama.h` | `1805ed0559f92a818dfe951b012608ee2be3115c` | `5b63092b3bb999f68e1b63fd5488fa2207af04ab` |
 | `src/CMakeLists.txt` | `afdaddc79de81bc03dadee2707e67d2af4b814c0` | `4ff52fe171c6f3f525997cb3156d095792821b14` |
+| `src/identity-order.h` | absent | `efdaf4285c6cf02acab2bd550dec5c6571ebe628` |
 | `src/llama-batch.cpp` | `89a1f3f37c7b3cce944e4114aa3bbae89f42f109` | `0dd4fec52bcc881db5c6e878ced208b1054fe814` |
 | `src/llama-batch.h` | `201d48cce18dd56786162fde75987fd0989b69fd` | `e8eac6aafe48153048fdaf25c3bc92e05b42347d` |
-| `src/llama-context.cpp` | `8675f6087336069c43dffff0435002bb4358c6f5` | `00c648eaec5c27aecadbdef7c0c1528c89a94e16` |
+| `src/llama-context.cpp` | `8675f6087336069c43dffff0435002bb4358c6f5` | `fcc2e427a57b31597d1c0dd3de3d4c40f2698a05` |
 | `src/llama-context.h` | `b403b099b76fefea6f3d8a4959bb12287b633876` | `b73d7a7865154cd622f8ad956292f5feb1ede981` |
-| `src/llama-cparams.h` | `b592de18c79470243ece446cb7db1ca00b0b803b` | `4dffdc345d10d6cba198831cf040b40191a898fe` |
-| `src/llama-graph.cpp` | `0b3bab612375b27b357971287857826dcc8b66e8` | `ffdb9bdb2348be65a21747168b99ae9e154c9eb5` |
+| `src/llama-cparams.h` | `b592de18c79470243ece446cb7db1ca00b0b803b` | `a77463e239e630fa3622de07b158d7c4f60d6a26` |
+| `src/llama-graph.cpp` | `0b3bab612375b27b357971287857826dcc8b66e8` | `321fc81e783d904dc271351763dde63ec87928ce` |
 | `src/llama-graph.h` | `3daa425bc07bdb2ee9b618124bfa7dfcebc6094f` | `ec0ef82b2ff4ec48193ee24e972d3cc583a7cd07` |
 | `src/llama-kv-cache.cpp` | `332d1abe028f23b974e47d9643cdd849afcd75a0` | `f8d0cc47ed67be63587538095c3bd790d9d2fd22` |
 | `src/llama-kv-cache.h` | `c4d8699def1216170b3d7d00ba2f8712070ebfcf` | `76f1c7e49149993de7403f1518c403a84e57d9de` |
@@ -91,12 +100,15 @@ patch.
 | `src/siliang-ds4-front-slab.cpp` | absent | `05636ef8d52cbde133dff107f53bd8c35e05c6da` |
 | `src/siliang-ds4-front-slab.h` | absent | `a3c1052be580ed7ceecbd3d64d01350e439a5a74` |
 | `src/siliang-expert-source.h` | absent | `72b1d213be6b1d40f687f040e8913e648aeaefd3` |
-| `src/siliang-moe-runtime.cpp` | absent | `508d971c25405067716b9f067913582c6aa68631` |
-| `src/siliang-moe-runtime.h` | absent | `2e374427813aad8142028a6d8c738d433842dc12` |
-| `tests/CMakeLists.txt` | `9b3a4fcc4bbf6afc77cc8554fa14412722b887b4` | `8244dcbb99f2fb414f49a9a4aaf2e6f29bc5906f` |
+| `src/siliang-moe-runtime.cpp` | absent | `21a66f95f8fba17786d4931d83f06e1aefdb4a8e` |
+| `src/siliang-moe-runtime.h` | absent | `12a9724bf6f9229d71d81e2e34320a28e9b350a3` |
+| `tests/CMakeLists.txt` | `9b3a4fcc4bbf6afc77cc8554fa14412722b887b4` | `d6e6bbd16d1fc770e0f5bc5a78a95a8374f130e8` |
 | `tests/test-arg-parser.cpp` | `e0907631abd8a89e5b6dbadf10d28b65ed483b9a` | `ea164bfe12351845c9bad0e1e3953daafc834017` |
-| `tests/test-siliang-prefill.cpp` | absent | `d4237159e5c1f1c284c5c466a13fc93ec4e17db2` |
-| `tools/server/server-context.cpp` | `e95fb63ab3cca4352f627738edb077ce8413b31f` | `dabeccf6843172be0e7cc9492818aecd388e6d70` |
+| `tests/test-llama-archs.cpp` | `5a8a196c1f35f36d46f5793181ef748be2472f5e` | `d4708cbbe6e2e5e2b9dd6e569acc8d2ffcad50dc` |
+| `tests/test-recurrent-state-rollback.cpp` | `fdac344d8990ecb995e025d47fb38e8243c09179` | `fbf778532465af0996a100fa01278955f2753b25` |
+| `tests/test-siliang-ffn.cpp` | absent | `6dbafe2c7d259b54d49da4840e2e6b8ee4c2c3c6` |
+| `tests/test-siliang-prefill.cpp` | absent | `a316e246fd9ca75c4026cdea7af77f98b3c0250f` |
+| `tools/server/server-context.cpp` | `e95fb63ab3cca4352f627738edb077ce8413b31f` | `633f378f70bfdc1614d04b88442f2363b3afae80` |
 
 [`source-manifest.json`](source-manifest.json) is the machine-readable record of
 these identities. The rest of the llama.cpp tree is inherited through Git from
@@ -119,7 +131,7 @@ use authoring mode:
 ```
 
 Both modes verify the repository identity, upstream base and ancestry, canonical
-patch identities and line counts, exact 50-path boundary, base and final Git
+patch identities and line counts, exact 60-path boundary, base and final Git
 blobs, and an isolated application of the patch to the pinned base. Authoring
 mode additionally accepts each engine path in its valid pre-commit index state:
 the index and `HEAD` may still contain the upstream blob while the worktree must

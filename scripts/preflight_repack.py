@@ -33,11 +33,6 @@ def inspect_source(path: Path) -> dict[str, object]:
         alignment = int(parsed.kv.get("general.alignment", 32))
         if alignment <= 0 or alignment & (alignment - 1):
             raise ValueError(f"general.alignment must be a positive power of two, found {alignment}")
-        if alignment > 512:
-            raise ValueError(
-                f"general.alignment {alignment} exceeds 512; the unchanged converter "
-                "would declare 512 while laying tensors out at the larger alignment"
-            )
 
         unknown_types = sorted({tensor.type_id for tensor in parsed.tensors.values() if tensor.type_id not in GGML_TYPES})
         if unknown_types:

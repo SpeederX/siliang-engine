@@ -116,7 +116,7 @@ jobs:
           "$RUNNER_TEMP/siliang-linux/bin/llama-cli" --version
           "$RUNNER_TEMP/siliang-linux/bin/llama-cli" --verbose --list-devices
           ctest --test-dir "$RUNNER_TEMP/siliang-linux" --output-on-failure \
-            -R '^(test-gguf|test-log|test-arg-parser)$'
+            -R '^(test-gguf|test-log|test-arg-parser|test-siliang-prefill|test-siliang-ffn)$'
 
   validate-macos:
     name: Validate macOS Metal compatibility
@@ -171,7 +171,7 @@ jobs:
           "$RUNNER_TEMP/siliang-macos/bin/llama-cli" --version
           "$RUNNER_TEMP/siliang-macos/bin/llama-cli" --verbose --list-devices
           ctest --test-dir "$RUNNER_TEMP/siliang-macos" --output-on-failure \
-            -R '^(test-gguf|test-log|test-arg-parser)$'
+            -R '^(test-gguf|test-log|test-arg-parser|test-siliang-prefill|test-siliang-ffn)$'
 
   package-windows:
     name: Package Windows ${{ matrix.label }}

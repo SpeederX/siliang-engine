@@ -610,6 +610,8 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
     }
 
     switch (op->op) {
+        case GGML_OP_SILIANG_MOE_FFN:
+            return ggml_siliang_moe_ffn_supported(op->src[0], op->src[1], op->src[2], op->src[3], op->src[4], true);
         case GGML_OP_CPY:
         case GGML_OP_SET_ROWS:
             return

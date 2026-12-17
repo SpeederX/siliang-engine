@@ -19,6 +19,7 @@
 #include "llama-memory-recurrent.h"
 
 #include <cassert>
+#include <cinttypes>
 #include <cmath>
 #include <cstring>
 #include <numeric>
@@ -440,13 +441,25 @@ static void siliang_moe_arena_hybrid_gpu_slots_custom(
         for (int64_t index = 0; index < width && anchor < 0; ++index) {
             anchor = row[index] >= 0 ? row[index] : -1;
         }
-        if (anchor < 0) {
+        if (anchor < 0 && !state->hybrid_gpu_skip_cpu) {
             state->failure_code.store(-4305, std::memory_order_release);
             std::memset(dst->data, 0, ggml_nbytes(dst));
             return;
         }
+        uint32_t skipped = 0;
         for (int64_t index = 0; index < width; ++index) {
-            slots[token * width + index] = row[index] >= 0 ? row[index] : anchor;
+            if (row[index] >= 0) {
+                slots[token * width + index] = row[index];
+            } else if (state->hybrid_gpu_skip_cpu) {
+                slots[token * width + index] = -1;
+                ++skipped;
+            } else {
+                slots[token * width + index] = anchor;
+            }
+        }
+        if (skipped && !state->hybrid_gpu_skip_logged.load(std::memory_order_relaxed) &&
+            !state->hybrid_gpu_skip_logged.exchange(true, std::memory_order_relaxed)) {
+            LLAMA_LOG_INFO("siliang_moe_arena: GPU CPU-row skip serving=1 skipped=%u width=%" PRId64 "\n", skipped, width);
         }
     }
 }
@@ -2520,7 +2533,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     const bool moe_arena_phase_supported = n_tokens == 1 ||
         (cparams.siliang_moe_arena_enabled && moe_arena && moe_arena->prefill_enabled &&
          n_tokens > 1 && n_tokens <= static_cast<int64_t>(moe_arena->prefill_ubatch_cap));
-    const bool moe_arena_managed = moe_arena_phase_supported && cparams.siliang_moe_arena_enabled &&
+    const bool activation_cpu_prefill = moe_arena && moe_arena->hybrid_activation_only && ubatch.n_tokens > 1;
+    const bool moe_arena_managed = !activation_cpu_prefill && moe_arena_phase_supported && cparams.siliang_moe_arena_enabled &&
         moe_arena && il >= 0 && static_cast<size_t>(il) < moe_arena->managed_layers.size() &&
         moe_arena->managed_layers[il] != 0;
     if (moe_arena_managed) {
@@ -2792,17 +2806,20 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         return experts;
     };
 
-    // The CPU branch joins the host split that maps the route and runs before
-    // the GPU branch is queued. The R/K copies the map started proceed on the
-    // private copy stream meanwhile, so CPU compute overlaps the transfers the
-    // GPU branch waits on. Queuing the GPU branch first would not overlap: the
-    // scheduler synchronizes the previous backend before a split whose inputs
-    // are all local, and the CPU branch has only local inputs.
     ggml_tensor * cpu_rows = nullptr;
     if (moe_hybrid_decode) {
-        cpu_rows = build_expert_rows(
-                hybrid_cpu_input, hybrid_cpu_ids,
-                native_up_exps, native_gate_exps, native_down_exps, native_gate_up_exps);
+        const bool plain_swiglu = type_op == LLM_FFN_SILU && !native_gate_up_exps &&
+                (!loras || loras->empty()) && (il < 0 || hparams.swiglu_clamp_exp[il] <= 1e-6f);
+        if (moe_arena->hybrid_activation_only && ggml_siliang_moe_ffn_supported(native_gate_exps, native_up_exps,
+                    native_down_exps, hybrid_cpu_input, hybrid_cpu_ids, plain_swiglu)) {
+            cpu_rows = ggml_siliang_moe_ffn(ctx0, native_gate_exps, native_up_exps,
+                    native_down_exps, hybrid_cpu_input, hybrid_cpu_ids);
+            ggml_backend_sched_set_tensor_backend(sched, cpu_rows, backend_cpu);
+        } else {
+            cpu_rows = build_expert_rows(
+                    hybrid_cpu_input, hybrid_cpu_ids,
+                    native_up_exps, native_gate_exps, native_down_exps, native_gate_up_exps);
+        }
         cb(cpu_rows, "siliang_moe_hybrid_cpu_rows", il);
         ggml_build_forward_expand(gf, cpu_rows);
     }

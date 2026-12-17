@@ -601,6 +601,8 @@ extern "C" {
 
         GGML_OP_GLU,
 
+        GGML_OP_SILIANG_MOE_FFN,
+
         GGML_OP_COUNT,
     };
 
@@ -1502,6 +1504,16 @@ extern "C" {
             struct ggml_tensor  * as,
             struct ggml_tensor  * b,
             struct ggml_tensor  * ids);
+
+    // Single-token CPU expert FFN for separate gate/up banks and ordinary SwiGLU.
+    GGML_API bool ggml_siliang_moe_ffn_supported(
+            const struct ggml_tensor * gate, const struct ggml_tensor * up,
+            const struct ggml_tensor * down, const struct ggml_tensor * x,
+            const struct ggml_tensor * ids, bool plain_swiglu);
+
+    GGML_API struct ggml_tensor * ggml_siliang_moe_ffn(
+            struct ggml_context * ctx, struct ggml_tensor * gate, struct ggml_tensor * up,
+            struct ggml_tensor * down, struct ggml_tensor * x, struct ggml_tensor * ids);
 
     // A: m columns, n rows,
     // B: p columns, n rows,

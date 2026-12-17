@@ -6554,7 +6554,21 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
     GGML_UNUSED(reg);
 }
 
+bool ggml_backend_cuda_siliang_mmvq_skip_supported(ggml_backend_t backend, enum ggml_type type) {
+    if (!backend || !ggml_backend_is_cuda(backend) ||
+        (type != GGML_TYPE_IQ2_XS && type != GGML_TYPE_IQ4_NL)) {
+        return false;
+    }
+    const auto * ctx = static_cast<ggml_backend_cuda_context *>(backend->context);
+    const int cc = ggml_cuda_info().devices[ctx->device].cc;
+    return GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_TURING &&
+        get_mmvq_mmid_max_batch(type, cc) >= 1;
+}
+
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+    if (strcmp(name, "ggml_backend_cuda_siliang_mmvq_skip_supported") == 0) {
+        return (void *)ggml_backend_cuda_siliang_mmvq_skip_supported;
+    }
     GGML_UNUSED(reg);
     if (strcmp(name, "ggml_backend_comm_init") == 0) {
         return (void *)ggml_backend_cuda_comm_init;

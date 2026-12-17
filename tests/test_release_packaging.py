@@ -18,7 +18,10 @@ class ReleasePackagingContractTests(unittest.TestCase):
         publish_text = PUBLISH_WORKFLOW.read_text(encoding="utf-8")
         bs = chr(92)
 
-        self.assertIn('default: "v0.1.8"', publish_text)
+        self.assertIn('default: "v0.1.9"', publish_text)
+        self.assertIn('options=(--prerelease)', publish_text)
+        self.assertIn('if [[ "$TAG" == "v0.1.9" ]]; then', publish_text)
+        self.assertIn('"${options[@]}"', publish_text)
         self.assertIn("startsWith(github.event.workflow_run.head_branch, 'v')", publish_text)
         self.assertIn("inputs.tag || github.event.workflow_run.head_branch", publish_text)
         self.assertIn('git rev-parse "$tag^{commit}"', publish_text)
@@ -216,7 +219,7 @@ class ReleasePackagingContractTests(unittest.TestCase):
         self.assertIn('echo "run_id=$ci_run_id" >> "$GITHUB_OUTPUT"', text)
         self.assertIn("run-id: ${{ steps.ci.outputs.run_id }}", text)
         self.assertLess(text.index("Resolve matching Siliang CI tag run"), text.index("Download verified artifacts from matching CI run"))
-        self.assertLess(text.index("Download verified artifacts from matching CI run"), text.index("Publish prerelease from verified CI artifacts"))
+        self.assertLess(text.index("Download verified artifacts from matching CI run"), text.index("Publish release from verified CI artifacts"))
         self.assertIn('gh release edit "$TAG" --draft=false --verify-tag', text)
 
     def test_publish_workflow_starts_when_tag_ci_completes(self) -> None:

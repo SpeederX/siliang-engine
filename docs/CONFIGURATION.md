@@ -1,7 +1,7 @@
 # Runtime configuration
 
 Siliang Engine configures its expert memory hierarchy through typed
-command-line options (introduced in v0.1.3; this page describes v0.1.8). The same options appear in `llama-cli --help` and
+command-line options. This page describes v0.1.9. The same options appear in `llama-cli --help` and
 `llama-server --help`. The expert cache is opt-in: omit the options, or pass
 `--no-expert-cache`, to use the ordinary model path.
 
@@ -164,6 +164,38 @@ Startup requires a routed MoE with at most 512 experts per layer and
 routed layer after schema-bank partitioning. Unsupported capacities fail closed.
 This does not make prefill a performance-qualified preset for every supported
 model; it only removes the DeepSeek-only implementation constraint.
+
+## Optional host memory and hybrid decode settings
+
+The following options are off by default. Keep the executable and all CPU,
+CUDA and ggml libraries together when upgrading. The operator table and the
+expert cache configuration changed together.
+
+| Option | Effect |
+| --- | --- |
+| `--expert-cache-l2-lazy` | On Windows reserve the L2 address range and commit only the pinned prefix initially. Grow the tail on first use, rounded up to 64 MiB boundaries. |
+| `--expert-cache-decode-l2-retain` | Keep a host copy after a decode promotion. Ordinary L2 eviction still applies. Requires K and L2 with hot demotion off. |
+| `--expert-cache-hybrid-gpu-skip-cpu` | Skip single-token CUDA expert rows assigned to the CPU. Requires hybrid decode and a matching CUDA backend with IQ2_XS and IQ4_NL support. |
+| `--expert-cache-hybrid-activation-only` | Run multi-token expert prefill on the CPU. Use a fixed set of GPU experts after warmup. Requires hybrid decode, row skipping and hot demotion off. Incompatible with a decode K extension. |
+| `--expert-cache-hybrid-activation-warmup N` | Use the first N decode steps to fill K before freezing it. Default 0 freezes K at the first step. |
+| `--expert-cache-hybrid-pinned-cpu-pct PERCENT` | Assign 1–100 percent of pinned candidates to the CPU in warmup routes that have no unpinned, cold or mandatory GPU candidates. Round to the nearest whole expert. Omit to use the cost table throughout warmup. |
+| `--expert-cache-hybrid-stream-miss` | After freeze, send at most one K miss per layer through the GPU exchange bank. Requires activation-only, decode L2 retention and pinned L2. This explicitly enables weight transfers after freeze. |
+
+With the optional fixed policy, warmup considers experts in a stable order
+derived from expert identity. The resulting set depends on the warmup text.
+Once frozen, a fully pinned LRU or LFU cache can serve the first miss in
+router order, reading it from storage when needed. A partially pinned cache
+uses the first eligible miss already in pinned memory. Other misses execute
+on the CPU. A single-token SwiGLU route with compatible IQ2_XS gate/up and
+IQ4_NL down tensors uses a fused CPU operator. Other shapes keep the normal
+CPU graph.
+
+Look for `activation_only reason=freeze`, `frozen_K_unchanged` and `siliang_quota: final`
+in the runtime log. Compare the streamed count with the post-warmup route
+count. L2 allocator counters describe committed virtual memory. They cannot
+predict whether the operating system can back future growth. The lazy mode
+keeps its high-water allocation until unload. A failed commit reports an I/O
+failure instead of silently resizing the cache.
 
 ## Managed no-mmap backing (v0.1.6 experimental)
 

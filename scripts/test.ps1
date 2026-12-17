@@ -2,7 +2,7 @@
 param(
     [string]$PythonExecutable = 'python',
     [string]$BuildDirectory,
-    [string]$CTestRegex = '^(test-gguf|test-log|test-arg-parser)$'
+    [string]$CTestRegex = '^(test-gguf|test-log|test-arg-parser|test-siliang-prefill|test-siliang-ffn)$'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,6 +49,7 @@ try {
         'scripts/check_expert_major.py',
         'scripts/preflight_repack.py',
         'tests/test_converter.py',
+        'tests/test_hybrid_server_options.py',
         'tests/test_hygiene.py'
     )
 

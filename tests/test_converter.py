@@ -52,6 +52,9 @@ def write_synthetic_moe(
     layers: tuple[int, ...] = (0, 1),
     incomplete_layer: int | None = None,
     q8_0_layers: tuple[int, ...] = (),
+    part_columns: tuple[int, int, int] = (4, 4, 4),
+    empty_arrays: bool = False,
+    extra_tensor: str | None = None,
 ) -> None:
     """Write two contiguous, zero-based MoE layers with two experts each."""
     writer = GGUFWriter(path, architecture if architecture else "deepseek4")
@@ -62,6 +65,11 @@ def write_synthetic_moe(
         writer.add_key_value("general.architecture", architecture, GGUFValueType.STRING)
     writer.add_name("synthetic-expert-major-test")
     writer.add_uint32("synthetic.marker", 0xC0FFEE)
+    if empty_arrays:
+        writer.add_key_value("tokenizer.ggml.merges", [], GGUFValueType.ARRAY,
+                             sub_type=GGUFValueType.STRING)
+        writer.add_key_value("synthetic.empty_ids", [], GGUFValueType.ARRAY,
+                             sub_type=GGUFValueType.UINT32)
     if alignment is not None:
         writer.add_custom_alignment(alignment)
 
@@ -78,15 +86,20 @@ def write_synthetic_moe(
                 writer.add_tensor(f"blk.{layer}.ffn_{part}_exps.weight", raw,
                                   raw_dtype=GGMLQuantizationType.Q8_0)
                 continue
-            values = np.arange(start, start + 16, dtype=np.float32).reshape(2, 2, 4)
+            columns = part_columns[part_index]
+            values = np.arange(start, start + 4 * columns, dtype=np.float32).reshape(2, 2, columns)
             writer.add_tensor(f"blk.{layer}.ffn_{part}_exps.weight", values)
 
     non_expert = np.arange(24, dtype=np.float32).reshape(3, 8)
+    if extra_tensor is not None:
+        writer.add_tensor(extra_tensor, non_expert.copy())
     writer.add_tensor("token_embd.weight", non_expert)
-    writer.write_header_to_file()
-    writer.write_kv_data_to_file()
-    writer.write_tensors_to_file()
-    writer.close()
+    try:
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file()
+    finally:
+        writer.close()
 
 
 def write_unknown_type_gguf(path: Path, type_id: int) -> None:
@@ -114,6 +127,60 @@ def write_unknown_type_gguf(path: Path, type_id: int) -> None:
 
 class ConverterTests(unittest.TestCase):
     maxDiff = None
+
+    def test_conversion_preserves_final_tensor_byte_without_padding(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temporary = Path(temporary_directory)
+            source = temporary / "source.gguf"
+            destination = temporary / "expert-major.gguf"
+            write_synthetic_moe(source, part_columns=(8, 8, 48))
+            before = source.read_bytes()
+            completed = self.run_converter("--src", str(source), "--dst", str(destination))
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            parsed = GGUF(source)
+            converted = GGUF(destination)
+            try:
+                for layer in (0, 1):
+                    expected = bytearray()
+                    for expert in range(2):
+                        for part in ("gate", "up", "down"):
+                            tensor = parsed.tensors[f"blk.{layer}.ffn_{part}_exps.weight"]
+                            size = tensor.nbytes // 2
+                            offset = tensor.abs_offset + expert * size
+                            expected += before[offset:offset + size]
+                    self.assertEqual(len(expected), 1024)
+                    self.assertNotEqual(expected[-1], 0)
+                    packed = converted.tensors[f"blk.{layer}.ffn_exps_packed.weight"]
+                    converted.f.seek(packed.abs_offset)
+                    self.assertEqual(converted.f.read(packed.nbytes), bytes(expected))
+                self.assertEqual(source.read_bytes(), before)
+            finally:
+                parsed.f.close()
+                converted.f.close()
+
+    def test_conversion_preserves_empty_typed_metadata_arrays(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temporary = Path(temporary_directory)
+            source = temporary / "source.gguf"
+            destination = temporary / "expert-major.gguf"
+            write_synthetic_moe(source, empty_arrays=True)
+            before = source.read_bytes()
+            completed = self.run_converter("--src", str(source), "--dst", str(destination))
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            reader = GGUFReader(destination)
+            try:
+                for key, subtype in (("tokenizer.ggml.merges", GGUFValueType.STRING),
+                                     ("synthetic.empty_ids", GGUFValueType.UINT32)):
+                    self.assertEqual(reader.fields[key].types, [GGUFValueType.ARRAY, subtype])
+                    self.assertEqual(reader.fields[key].contents(), [])
+                self.assertEqual(source.read_bytes(), before)
+            finally:
+                close_gguf_reader(reader)
+
+    def test_empty_metadata_array_requires_an_explicit_element_type(self) -> None:
+        writer = GGUFWriter(None, "deepseek4")
+        with self.assertRaises(ValueError):
+            writer._pack_val([], GGUFValueType.ARRAY, add_vtype=True)
 
     def run_converter(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         environment = os.environ.copy()
@@ -203,7 +270,6 @@ class ConverterTests(unittest.TestCase):
 
     def test_fail_closed_repack_preflight_rejects_known_converter_hazards(self) -> None:
         cases = (
-            {"alignment": 1024},
             {"incomplete_layer": 1},
             {"layers": (0, 2)},
         )
@@ -247,9 +313,15 @@ class ConverterTests(unittest.TestCase):
             temporary = Path(temporary_directory)
             source = temporary / "incomplete-source.gguf"
             destination = temporary / "expert-major.gguf"
-            write_synthetic_moe(source, incomplete_layer=1)
+            # Inject a residual projection into an otherwise valid directory.
+            residual = b"blk.1.ffn_up_exps.weight"
+            spare = b"x" * len(residual)
+            write_synthetic_moe(source, extra_tensor=spare.decode())
             create = self.run_converter("--src", str(source), "--dst", str(destination))
             self.assertEqual(create.returncode, 0, create.stderr)
+            data = destination.read_bytes()
+            self.assertEqual(data.count(spare), 1)
+            destination.write_bytes(data.replace(spare, residual))
 
             completed = self.run_expert_major_probe(destination)
             self.assertNotEqual(completed.returncode, 0, completed.stdout)
@@ -263,21 +335,21 @@ class ConverterTests(unittest.TestCase):
             write_synthetic_moe(source, alignment=1024)
             create = self.run_converter("--src", str(source), "--dst", str(destination))
             self.assertEqual(create.returncode, 0, create.stderr)
+            data = destination.read_bytes()
+            original = b"general.alignment" + struct.pack("<II", 4, 1024)
+            self.assertEqual(data.count(original), 1)
+            destination.write_bytes(data.replace(original, b"general.alignment" + struct.pack("<II", 4, 512)))
 
             completed = self.run_expert_major_probe(destination)
             self.assertNotEqual(completed.returncode, 0, completed.stdout)
             self.assertRegex(completed.stderr, r"noncanonical relative offset|canonical extent")
 
-    @unittest.expectedFailure
     def test_copied_reader_tracks_current_forked_ggml_types(self) -> None:
-        """Known limitation: GGML type IDs 40-42 are absent from the copy."""
         self.assertEqual(GGML_TYPES[40], ("NVFP4", 64, 36))
         self.assertEqual(GGML_TYPES[41], ("Q1_0", 128, 18))
         self.assertEqual(GGML_TYPES[42], ("Q2_0", 64, 18))
 
-    @unittest.expectedFailure
     def test_copied_reader_rejects_unknown_ggml_types(self) -> None:
-        """Known limitation: unknown IDs silently assume four bytes/element."""
         with tempfile.TemporaryDirectory() as temporary_directory:
             source = Path(temporary_directory) / "unknown-type.gguf"
             write_unknown_type_gguf(source, 43)
@@ -289,9 +361,7 @@ class ConverterTests(unittest.TestCase):
                 if parsed is not None:
                     parsed.f.close()
 
-    @unittest.expectedFailure
     def test_verify_rejects_nonpositive_sample_count(self) -> None:
-        """Known limitation: --samples 0 currently reports a vacuous success."""
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary = Path(temporary_directory)
             source = temporary / "source.gguf"
@@ -305,25 +375,25 @@ class ConverterTests(unittest.TestCase):
             )
             self.assertNotEqual(verify.returncode, 0, verify.stdout)
 
-    @unittest.expectedFailure
     def test_conversion_preserves_source_alignment_above_512(self) -> None:
-        """Known limitation: metadata says 512 while offsets use source 1024."""
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary = Path(temporary_directory)
             source = temporary / "aligned-source.gguf"
             destination = temporary / "expert-major.gguf"
             write_synthetic_moe(source, alignment=1024)
+            preflight = self.run_preflight(source)
+            self.assertEqual(preflight.returncode, 0, preflight.stderr)
             create = self.run_converter("--src", str(source), "--dst", str(destination))
             self.assertEqual(create.returncode, 0, create.stderr)
+            check = self.run_expert_major_probe(destination)
+            self.assertEqual(check.returncode, 0, check.stderr)
             parsed = GGUF(destination)
             try:
                 self.assertEqual(parsed.kv["general.alignment"], 1024)
             finally:
                 parsed.f.close()
 
-    @unittest.expectedFailure
     def test_conversion_rejects_incomplete_moe_layer(self) -> None:
-        """Known limitation: an incomplete layer is copied as ordinary tensors."""
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary = Path(temporary_directory)
             source = temporary / "incomplete-source.gguf"
@@ -332,9 +402,7 @@ class ConverterTests(unittest.TestCase):
             create = self.run_converter("--src", str(source), "--dst", str(destination))
             self.assertNotEqual(create.returncode, 0, create.stdout)
 
-    @unittest.expectedFailure
     def test_conversion_rejects_noncontiguous_layer_ids(self) -> None:
-        """Known limitation: complete layers 0 and 2 currently convert."""
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary = Path(temporary_directory)
             source = temporary / "gapped-source.gguf"
