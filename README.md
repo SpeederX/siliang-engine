@@ -27,8 +27,23 @@ Version 0.1.9 adds an opt-in hybrid decoder. It can keep a fixed set of
 experts on the GPU after warmup, let CPU workers handle the remaining experts
 and send one eligible miss per layer through a reusable GPU slot. Windows
 can also reserve L2 address space up front and commit memory as it is used.
-See the [release notes](docs/releases/v0.1.9.md) for tested profiles and
-limitations. Rebuild consumers of the C interfaces together with the libraries.
+With enough host RAM, `--expert-cache-l2-preload` loads all expert-major
+weights before the server becomes ready. Pinning alone leaves the slots empty.
+
+On an RTX 2070 with 80 GiB of host RAM, the hybrid profile for Qwen3.8 Flash
+Next reached **15.18 decode tokens/s** at the median of three starts, compared
+with **10.49** for a tuned llama.cpp profile. Both used 79 input tokens in a
+4,096-token slot. With a 262,144-token slot and the same short input,
+Siliang reached 8.33 tokens/s and upstream reached 8.49. Startup took
+longer with preloading. The files differ in layout and two quantized
+tensors. See the [Qwen commands, ranges and limits](docs/QWEN_BENCHMARK.md).
+
+On [Gemma 4 26B-A4B](docs/PERFORMANCE.md), the same file and host expert
+placement reached 34.465 tokens/s with Siliang L1, 19.649 without L1 and
+19.725 on upstream. This used a 55-token input in a 4,096-token slot.
+The arena changed the generated sequence. Read the
+[release notes](docs/releases/v0.1.9.md) before upgrading. Rebuild consumers
+of the C interfaces together with the libraries.
 
 The Siliang expert arena is supported on Windows today. The fork preserves the
 upstream backend architecture, and release CI also builds Linux CPU and macOS

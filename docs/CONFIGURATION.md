@@ -250,6 +250,42 @@ separate K256/R12/P12, `-ub 512`, `-tb 12` bounded-prefill smoke processed 991
 prompt tokens at 24.81 tok/s. These are architecture/correctness receipts, not
 general performance guarantees.
 
+## Qwen3.8 Flash Next and DeepSeek4 Flash in v0.1.9
+
+For Qwen3.8 Flash Next, see [commands for 4,096 and 262,144 tokens](QWEN_BENCHMARK.md).
+The hybrid commands request 44,032 MiB of pinned L2. They target a machine
+with 80 GiB of system RAM. The preload applies to expert-major records only.
+Check the occupied slot and pending read counts printed at startup.
+
+For DeepSeek4 Flash, the following exploratory configuration uses the 0731
+expert-major variant (IQ2XXS, w2 Q2_K, attention projections, shared experts
+and output in Q8, SHA-256
+`83d09412bbfbbcc0fa9f77afeee763d5f72da1ad055be50675111f585ab8b99a`).
+Set `$Server` and `$Model` to the executable and GGUF file paths.
+
+```powershell
+& $Server --model $Model --ctx-size 4096 --batch-size 512 --ubatch-size 64 `
+    --n-gpu-layers 99 --n-cpu-moe 43 --no-kv-offload --no-op-offload --threads 12 `
+    --threads-batch 12 --parallel 1 --cache-ram 0 --expert-cache `
+    --expert-cache-l2-mib 53248 --expert-cache-l2-pinned-mib 32768 `
+    --expert-cache-l2-policy lru --expert-cache-l1-k 6 --expert-cache-exchange-r 12 `
+    --expert-cache-elevator-p 12 --expert-cache-l1-policy slfu --admit-k-cold on `
+    --demote-k-hot on --expert-cache-roll off --expert-cache-deferred-wait `
+    --no-expert-cache-prefill --expert-cache-route-stats --expert-cache-memory-report `
+    --load-mode none --expert-cache-hybrid `
+    --expert-cache-hybrid-cost '350,650,400,40,900,170' -ot '^output\.weight$=CPU' `
+    --no-warmup --reasoning off --no-webui -lv 4 --host 127.0.0.1 --port 19931 `
+    --expert-cache-staging-threads 1 --fit off
+```
+
+This uses 52 GiB of host L2 with a 32 GiB pinned prefix and K/R/P of 6/12/12.
+For the 64 GiB alternative, change `--expert-cache-l2-mib` to `65536` and add
+`--expert-cache-l2-lazy`. Lazy commitment can grow up to the configured
+capacity. The expert records total about 72.75 GiB, so **both profiles can
+read from storage during generation**. Neither can preload the whole set.
+These are short-context trials. Use `python scripts/measure_decode.py ds4 --pilot`
+for a 24-token setup followed by one 128-token reply.
+
 ## DeepSeek4 v0.1.3 profile
 
 The release profile uses the smaller 8 GiB managed L2 together with K216/R12/P12

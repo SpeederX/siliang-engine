@@ -3,6 +3,16 @@
 Run these entry points from PowerShell at the repository root. Use paths outside
 the repository for generated builds, models, logs, and benchmark results.
 
+## Replay a local model test
+
+Start a fresh local server on port 19931 with one of the
+[Qwen configurations](../docs/QWEN_BENCHMARK.md). Run
+`python scripts/measure_decode.py qwen` to issue the setup prompt and two
+timed requests. Use `--pilot` for one 128-token sample after setup, or
+`--context 4096` for prefix reuse and error recovery. The growing-prefix
+exercise (`--context 262144`) requires a matching server slot and can take
+hours. Run each mode in a separate server process.
+
 ## Build
 
 ```powershell

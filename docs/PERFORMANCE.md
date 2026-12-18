@@ -1,5 +1,80 @@
 # Performance evidence
 
+See the [v0.1.9 Qwen3.8 measurements](QWEN_BENCHMARK.md) for the four
+configurations, per-start results, memory counters and replay commands.
+
+## Gemma 4 26B-A4B on an RTX 2070 in v0.1.9
+
+The three profiles used **the same file**,
+`gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf`, SHA-256
+`a7c5bc715f5ff8e99a3e8901ce7d2b42b402c669bf24f7c5250747633d0f5891`,
+on the [same SATA SSD, machine and local builds as the Qwen test](QWEN_BENCHMARK.md#reproduction).
+Each placed the 30 MoE layer sources on the host. Profile L enables
+the Siliang GPU arena on this existing source. H disables the arena on
+the same binary. U uses upstream b11188 with the same placement.
+This tests the cost and benefit of the arena at fixed placement. Other
+static splits could change upstream performance.
+
+Three blocks ran in order L U H, H L U, U H L. Each used a fresh process
+per profile, a 4,096-token slot, a 55-token user request after applying
+the model template, 65 setup tokens and two measured 256-token replies.
+All 18 timed replies finished. Each start measures 510 decode intervals
+divided by the sum of decode seconds. The client used temperature 0,
+top-k 1 and seed 42 with prompt reuse off and EOS ignored.
+
+| Profile | Block 1 | Block 2 | Block 3 | Median tok/s | Range tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| L · Siliang L1 | 33.813 | 34.534 | 34.465 | 34.465 | 33.813–34.534 |
+| H · Siliang without arena | 19.286 | 19.697 | 19.649 | 19.649 | 19.286–19.697 |
+| U · upstream | 18.476 | 19.802 | 19.725 | 19.725 | 18.476–19.802 |
+
+L had 75.4% higher median decode throughput than H and 74.7% higher than
+U. Across six requests per profile, median prompt processing took 1.197 s
+on L, 0.821 s on H and 0.828 s on U. Median end-to-end times including
+prompt processing were 8.657 s (8.427–8.932), 13.813 s (13.746–14.277)
+and 13.761 s (13.708–14.674), respectively. Startup was excluded and
+varied from 7.111 to 34.310 seconds. H and U produced the same token IDs.
+All six replies on L matched each other and differed from H and U.
+This measures throughput on one task, with no conclusion about quality.
+
+L armed the 30-layer stock-source arena with 4,645 MiB of GPU slots and
+51 MiB of staging memory. Including setup, 358,806 of 413,280 selections
+(86.82%) hit L1. The other 54,474 used the existing model source. This
+path has no separate expert L2. Peak sampled process dedicated/shared GPU
+memory was 6,830/12,798 MiB for L and 2,184/12,746 MiB for H and U.
+Available system RAM stayed at or above 56,388 MiB and remaining commit
+at or above 47,093 MiB. Pagefile usage varied from 8.024% to 8.025%.
+
+Set `$Server` and `$Model` to the corresponding executable and model file.
+Use the common arguments alone for H and U. Append the arena options for L.
+The benchmark also used `--sleep-idle-seconds 12` to unload between starts.
+
+```powershell
+$Common = @(
+    '--model', $Model, '--batch-size', '512', '--ubatch-size', '512',
+    '--n-gpu-layers', '99', '--n-cpu-moe', '30', '--threads', '12',
+    '--threads-batch', '12', '--parallel', '1', '--cache-ram', '0',
+    '--no-warmup', '--reasoning', 'off', '--no-webui', '-lv', '4',
+    '--host', '127.0.0.1', '--fit', 'off', '--load-mode', 'none',
+    '--ctx-size', '4096', '--port', '19931'
+)
+$Arena = @(
+    '--expert-cache', '--expert-cache-l1-k', '1440',
+    '--expert-cache-exchange-r', '16', '--expert-cache-elevator-p', '16',
+    '--expert-cache-l1-policy', 'wtinylfu-w10-slru-p80',
+    '--expert-cache-roll', 'off', '--expert-cache-prefill',
+    '--expert-cache-route-stats', '--expert-cache-memory-report'
+)
+& $Server @Common @Arena
+```
+
+For H and U, run `& $Server @Common`. In a second terminal at the repository
+root, run `python scripts/measure_decode.py other` once per fresh process.
+The SHA-256 of the 55 little-endian 32-bit input IDs was
+`3b7ff38d7b884f984fb2f20fae05621a65872a5906bb47b7f7eaca9a057c2d41`.
+
+## Reading the historical measurements
+
 This page contains the sanitized measurements behind the historical tables in
 [`HISTORICAL_RESULTS.md`](HISTORICAL_RESULTS.md) and the root
 [`README.md`](../README.md). Current release results are in
